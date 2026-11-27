@@ -88,9 +88,28 @@ Run paid email verification on the subset you plan to send to, after screening f
 consent and suppressions. This helps control bounces; high bounce rates can lead a sender
 such as Amazon SES to review or suspend an account. Verification does not establish consent.
 
-Phase 1 only writes a local dry-run CSV; it does not send email or call a provider API.
-Get human approval before any external write or send. Follow the
+The `export-to-provider` command only writes a local dry-run CSV. Sending goes through
+`send-campaign` ([sending design](design/sending.md), D39). Get human approval before any external
+write or send: the agent asks before `send test`, `send run` and `send cleanup`, and the commands
+refuse without their confirmation flags. Follow the
 [workspace sharing boundary](masking.md#workspace-and-sharing).
+
+## Sending to the loose list
+
+A campaign on `strict` sends only to addresses with positive consent. A campaign on `not_blocked`
+also reaches addresses without it (for example contacts of a transactional source that the
+maintainer decided to treat as interested in offers). That is the maintainer's decision, recorded
+in their workspace, and the tool adds these safeguards:
+
+- a `reason` in the campaign, rendered in the mail, that says why the recipient gets it; use one
+  campaign per source group so the line is true for every recipient;
+- no `not_blocked` campaign before one `strict` campaign has completed without a halt;
+- small first batches and halt thresholds (see the sending design);
+- suppressions, denials and typo suspects are always excluded, whatever the list.
+
+Many sending providers require explicit consent for marketing mail in their terms (Brevo's help
+says so). Sending to addresses without it risks the provider account as well as the legal rules
+above. This is not legal advice.
 
 Open: the paid verification service is not chosen yet. Sending addresses to a verifier is an
 external transfer: it needs explicit human approval each time, like a provider push.
