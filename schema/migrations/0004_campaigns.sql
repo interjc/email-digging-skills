@@ -35,6 +35,7 @@ CREATE TABLE campaign_tests (
   provider_ref   TEXT,
   recipients     INTEGER NOT NULL,
   note           TEXT,
+  reconciled_at  TEXT,                      -- `send status` read the provider status after `submitted`
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
 );

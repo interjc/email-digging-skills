@@ -467,6 +467,17 @@ export interface Sender {
   status(ctx: SenderContext, journal: DeliveryJournal): Promise<DeliveryStatus>;
   /** Per-recipient outcomes known so far (bounces, unsubscribes, complaints). */
   results(ctx: SenderContext, journal: DeliveryJournal): Promise<Array<{ email: string; outcome: RecipientOutcome }>>;
+  /**
+   * Addresses the provider holds for this delivery (from `import_verified` on). Core calls it when
+   * `accepted_count` is below the planned count and marks the planned recipients not returned as `skipped`.
+   */
+  accepted(ctx: SenderContext, journal: DeliveryJournal): Promise<string[]>;
+  /**
+   * Deletes the provider-side resources of one reconciled delivery that have a quota (Brevo: its contact
+   * list; the campaign stays for statistics). Idempotent: an already missing resource is not an error.
+   * Returns the journal with `provider_state` updated, which core saves.
+   */
+  cleanup(ctx: SenderContext, journal: DeliveryJournal): Promise<DeliveryJournal>;
   /** Account-wide blocks since `since` (ISO, null = all). */
   pullSuppressions(ctx: SenderContext, since: string | null): Promise<ProviderSuppression[]>;
 }
