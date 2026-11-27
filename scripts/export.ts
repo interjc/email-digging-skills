@@ -7,12 +7,13 @@ import { loadEnv } from './lib/env.ts';
 import { PreconditionError } from './lib/errors.ts';
 import { withWorkspaceLock } from './lib/lock.ts';
 import { repoRoot, requireWorkspace } from './lib/paths.ts';
-import { parseList, printJson, printText } from './lib/query.ts';
+import { missingTags, parseList, parseTags, printJson, printText } from './lib/query.ts';
 import type { PushPlan } from './lib/types.ts';
 
 export async function main(argv: string[] = process.argv.slice(2), root: string = repoRoot()): Promise<void> {
   const { values, positionals } = parseCliArgs(argv, {
-    provider: { type: 'string' }, list: { type: 'string' }, apply: { type: 'boolean' },
+    provider: { type: 'string' }, list: { type: 'string' },
+    tag: { type: 'string', multiple: true }, apply: { type: 'boolean' },
   });
   const { workspace, layout, warnings } = requireWorkspace({ workspace: values.workspace as string | undefined, repoRoot: root });
   printWarnings(warnings);
@@ -23,6 +24,7 @@ export async function main(argv: string[] = process.argv.slice(2), root: string 
     throw new Error('--provider <name> is required');
   }
   const list = parseList(values.list);
+  const tags = parseTags(values.tag);
 
   const plan = await withWorkspaceLock(workspace, 'export', async () => {
     const provider = await loadProvider(values.provider as string);
@@ -35,6 +37,7 @@ export async function main(argv: string[] = process.argv.slice(2), root: string 
     let published: string | null = null;
     try {
       db.exec('BEGIN IMMEDIATE');
+      if (tags.length > 0) printWarnings(missingTags(db, tags).map((t) => `no contact has tag ${t}`));
       const { lastInsertRowid: auditId } = db.prepare(`
         INSERT INTO sync_log (provider, direction, dry_run, started_at, finished_at, counts, status)
         VALUES (?, 'push', 1, ?, NULL, '{}', 'running')`).run(provider.name, new Date().toISOString());
@@ -44,7 +47,7 @@ export async function main(argv: string[] = process.argv.slice(2), root: string 
         result = await provider.pushContacts({
           workspace, dbPath: layout.dbPath, env, dryRun: true,
           log: (line) => printText(line, process.stderr),
-        }, { list });
+        }, tags.length > 0 ? { list, tags } : { list });
       } catch (err) {
         finish.run(new Date().toISOString(), '{}', 'failed', auditId);
         db.exec('COMMIT');
@@ -52,7 +55,8 @@ export async function main(argv: string[] = process.argv.slice(2), root: string 
       }
       published = result.export_file;
       const { to_add, to_update, to_remove } = result;
-      finish.run(new Date().toISOString(), JSON.stringify({ to_add, to_update, to_remove }), 'ok', auditId);
+      const counts = tags.length > 0 ? { to_add, to_update, to_remove, tags } : { to_add, to_update, to_remove };
+      finish.run(new Date().toISOString(), JSON.stringify(counts), 'ok', auditId);
       db.exec('COMMIT');
       return result;
     } catch (err) {

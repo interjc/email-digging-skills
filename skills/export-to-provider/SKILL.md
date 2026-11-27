@@ -7,7 +7,7 @@ description: Generates a local dry-run subscriber export from the merged databas
 
 ## Purpose
 
-Runs a provider adapter under `providers/<name>/` (in Phase 1: `listmonk`) in dry-run mode against `workspace/database/mail-list.sqlite`, writes a local import file to `workspace/output/exports/` (for Listmonk: `listmonk-<list>-<timestamp>.csv` with columns `email,name,attributes` where `attributes` is JSON `{ sources, flags, locale, email_status }`), and appends a `dry_run = 1` record to `sync_log`. Phase 1 performs local CSV generation only and makes no provider API calls.
+Runs a provider adapter under `providers/<name>/` (in Phase 1: `listmonk`) in dry-run mode against `workspace/database/mail-list.sqlite`, writes a local import file to `workspace/output/exports/` (for Listmonk: `listmonk-<list>-<timestamp>.csv`, or `listmonk-<list>-tag-<first-tag>[-and-<n>-more]-<timestamp>.csv` when filtered with `--tag`, with columns `email,name,attributes` where `attributes` is JSON `{ sources, flags, locale, email_status, tags }`), and appends a `dry_run = 1` record to `sync_log`. Phase 1 performs local CSV generation only and makes no provider API calls.
 
 ## Preconditions
 
@@ -21,11 +21,14 @@ Runs a provider adapter under `providers/<name>/` (in Phase 1: `listmonk`) in dr
 # Default: export the strict opt-in sendable list (v_sendable_strict) as a dry-run CSV
 node scripts/export.ts --provider listmonk [--workspace <path>]
 
+# Filter to contacts having any of the given tags (repeatable)
+node scripts/export.ts --provider listmonk --tag paid [--tag plan:pro] [--list strict|not_blocked] [--workspace <path>]
+
 # Explicit loose list (v_not_blocked; prints a consent/typo warning to stderr)
 node scripts/export.ts --provider listmonk --list not_blocked [--workspace <path>]
 
 # Machine-readable JSON PushPlan output
-node scripts/export.ts --provider listmonk [--list strict|not_blocked] [--workspace <path>] --json
+node scripts/export.ts --provider listmonk [--list strict|not_blocked] [--tag <name> ...] [--workspace <path>] --json
 ```
 
 Phase 1 note: **`--apply` is not available in Phase 1**. Passing `--apply` refuses immediately with exit code `2` (`applying to a provider is not available in phase 1; it will require explicit human confirmation`).
@@ -35,8 +38,8 @@ Exit code `0` means the preview and audit entry were written. Code `1` covers in
 ## Reading the output
 
 - Prints `<provider> <list> dry run: <N> to add, 0 to update, 0 to remove.`, the CSV path under `output/exports/`, and adapter notes (computing updates and removals requires live API comparison in a future phase).
-- The command reserves an audit row in `sync_log` before publishing the CSV. It removes the CSV if the audit commit fails.
-- When `--list not_blocked` is passed, `stderr` warns that contacts without positive consent and unresolved typo suspects may be included.
+- The command reserves an audit row in `sync_log` before publishing the CSV (recording `tags` in `counts` when `--tag` is given). It removes the CSV if the audit commit fails.
+- When `--list not_blocked` is passed, `stderr` warns that contacts without positive consent and unresolved typo suspects may be included. When an unknown `--tag` is passed, `stderr` warns `no contact has tag <name>` and the export proceeds with matching rows (zero if none match).
 
 ## Human decisions and where they live
 

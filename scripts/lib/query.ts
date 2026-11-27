@@ -20,15 +20,45 @@ export function parseList(value: unknown): ProviderList {
   throw new Error('--list must be strict or not_blocked');
 }
 
+export function parseTags(value: unknown): string[] {
+  if (value === undefined) return [];
+  const raw = Array.isArray(value) ? value : [value];
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const item of raw) {
+    const tag = typeof item === 'string' ? item.trim() : '';
+    if (!tag) throw new Error('--tag requires a non-empty tag name');
+    if (!seen.has(tag)) {
+      seen.add(tag);
+      tags.push(tag);
+    }
+  }
+  return tags;
+}
+
+export function missingTags(db: DatabaseSync, tags: readonly string[]): string[] {
+  if (tags.length === 0) return [];
+  const check = db.prepare(
+    'SELECT 1 FROM contact_tags ct JOIN contacts c ON c.id = ct.contact_id WHERE c.orphaned_at IS NULL AND ct.tag = ? LIMIT 1',
+  );
+  return tags.filter((tag) => check.get(tag) === undefined);
+}
+
 interface Query {
   sql: string;
   args?: SQLInputValue[];
   countSql?: string;
   /** Output columns (by name) a preset declares non-personal although SQLite reports no origin (D33). */
   safe?: string[];
+  /** Output columns (by name) a preset declares non-personal JSON arrays/objects (D33, D37). */
+  safeJson?: string[];
 }
 
-export function presetQuery(name: string, opts: { source?: string; notIn?: string; list: ProviderList }): Query {
+export function presetQuery(name: string, opts: { source?: string; notIn?: string; list: ProviderList; tags?: string[] }): Query {
+  const tags = parseTags(opts.tags);
+  if (tags.length > 0 && name !== 'sendable') {
+    throw new Error('--tag is only supported with --preset sendable.');
+  }
   switch (name) {
     case 'sources':
       return { sql: `
@@ -55,9 +85,18 @@ export function presetQuery(name: string, opts: { source?: string; notIn?: strin
         ) ORDER BY c.id`, args: [opts.source, opts.notIn] };
     case 'sendable': {
       const view = LIST_VIEWS[opts.list];
+      const where = tags.length > 0
+        ? ` WHERE EXISTS (SELECT 1 FROM contact_tags ct WHERE ct.contact_id = c.id AND ct.tag IN (${tags.map(() => '?').join(', ')}))`
+        : '';
       return {
-        sql: `SELECT id, email, name, email_status, flags FROM ${view} ORDER BY id`,
-        countSql: `SELECT count(*) AS count FROM ${view}`,
+        sql: `
+          SELECT c.id, c.email, c.name, c.email_status, c.flags, coalesce(vt.tags, '[]') AS tags
+          FROM ${view} c
+          LEFT JOIN v_contact_tags vt ON vt.contact_id = c.id${where}
+          ORDER BY c.id`,
+        countSql: `SELECT count(*) AS count FROM ${view} c${where}`,
+        args: tags.length > 0 ? tags : undefined,
+        safeJson: ['tags'],
       };
     }
     case 'domains':
@@ -80,8 +119,20 @@ export function presetQuery(name: string, opts: { source?: string; notIn?: strin
         GROUP BY s.name, t.status ORDER BY s.name, t.status`, safe: ['status'] };
     case 'orphaned':
       return { sql: `SELECT id, email, orphaned_at FROM contacts WHERE orphaned_at IS NOT NULL ORDER BY id` };
+    case 'tags':
+      return { sql: `
+        SELECT ct.tag,
+          count(DISTINCT ct.contact_id) AS contacts,
+          count(DISTINCT nb.id) AS not_blocked,
+          count(DISTINCT st.id) AS strict
+        FROM contact_tags ct
+        JOIN contacts c ON c.id = ct.contact_id AND c.orphaned_at IS NULL
+        LEFT JOIN v_not_blocked nb ON nb.id = c.id
+        LEFT JOIN v_sendable_strict st ON st.id = c.id
+        GROUP BY ct.tag
+        ORDER BY ct.tag` };
     default:
-      throw new Error('Unknown preset. Choose sources, overlap, only-in, sendable, domains, status, consent, or orphaned.');
+      throw new Error('Unknown preset. Choose sources, overlap, only-in, sendable, domains, status, consent, orphaned, or tags.');
   }
 }
 
@@ -156,6 +207,7 @@ const SAFE_COLUMNS = new Set([
   'contact_sources.contact_id', 'contact_sources.source', 'contact_sources.first_seen_at',
   'contact_sources.last_seen_at', 'contact_sources.occurrences', 'contact_sources.files',
   'consents.contact_id', 'consents.source', 'consents.status', 'consents.recorded_at',
+  'contact_tags.contact_id', 'contact_tags.tag', 'contact_tags.origin', 'contact_tags.rule',
   'suppressions.id', 'suppressions.reason', 'suppressions.source', 'suppressions.created_at',
   'runs.id', 'runs.command', 'runs.started_at', 'runs.finished_at', 'runs.status', 'runs.report_path',
   'rejected_rows.id', 'rejected_rows.run_id', 'rejected_rows.source', 'rejected_rows.file',
@@ -218,7 +270,13 @@ function sanitizeParsed(value: unknown): unknown {
   return value;
 }
 
-export function redactCell(field: string, value: unknown, origin: ColumnOrigin | null = null, safe: ReadonlySet<string> = new Set()): unknown {
+export function redactCell(
+  field: string,
+  value: unknown,
+  origin: ColumnOrigin | null = null,
+  safe: ReadonlySet<string> = new Set(),
+  safeJson = false,
+): unknown {
   if (value instanceof Uint8Array) return `<blob len=${value.length}>`;
   if (value === null || value === undefined) return value;
   if (typeof value === 'bigint') return Number.isSafeInteger(Number(value)) ? Number(value) : value.toString();
@@ -234,7 +292,7 @@ export function redactCell(field: string, value: unknown, origin: ColumnOrigin |
       return '<invalid JSON redacted>';
     }
   }
-  if (key && SAFE_JSON_COLUMNS.has(key)) {
+  if ((key && SAFE_JSON_COLUMNS.has(key)) || (!key && safeJson)) {
     try {
       return sanitizeParsed(JSON.parse(text) as unknown);
     } catch {
@@ -309,6 +367,7 @@ export function executeQuery(
   }
 
   const safe = new Set(query.safe ?? []);
+  const safeJsonNames = new Set(query.safeJson ?? []);
   const namesUsed = new Set<string>();
   const headers = names.map((name) => {
     const safe = sanitizeText(name);
@@ -319,11 +378,14 @@ export function executeQuery(
   });
   const rows: Record<string, unknown>[] = [];
   for (const row of stmt.iterate(...args)) {
-    rows.push(Object.fromEntries(columns.map((col, i) =>
-      [headers[i]!, redactCell(col.name, row[col.name], { table: col.table, column: col.column }, safe)])));
+    rows.push(Object.fromEntries(columns.map((col, i) => [
+      headers[i]!,
+      redactCell(col.name, row[col.name], { table: col.table, column: col.column }, safe,
+        safeJsonNames.has(col.name)),
+    ])));
     if (rows.length >= limit) break;
   }
-  return query.countSql ? { rows, count: Number(db.prepare(query.countSql).get()?.count) } : { rows };
+  return query.countSql ? { rows, count: Number(db.prepare(query.countSql).get(...args)?.count) } : { rows };
 }
 
 /** Sanitize structured output before serializing, so redaction cannot alter JSON syntax. */

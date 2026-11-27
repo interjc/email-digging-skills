@@ -247,6 +247,29 @@ SELECT id, email FROM v_sendable_strict ORDER BY id;
 SELECT id, email FROM v_not_blocked ORDER BY id;
 ```
 
+**Tags** (per-tag counts and sendable contacts with a given tag):
+
+```sql
+SELECT ct.tag,
+  COUNT(DISTINCT ct.contact_id) AS contacts,
+  COUNT(DISTINCT nb.id) AS not_blocked,
+  COUNT(DISTINCT st.id) AS strict
+FROM contact_tags ct
+JOIN contacts c ON c.id = ct.contact_id AND c.orphaned_at IS NULL
+LEFT JOIN v_not_blocked nb ON nb.id = c.id
+LEFT JOIN v_sendable_strict st ON st.id = c.id
+GROUP BY ct.tag
+ORDER BY ct.tag;
+
+SELECT c.id, c.email, vt.tags
+FROM v_sendable_strict AS c
+JOIN v_contact_tags AS vt ON vt.contact_id = c.id
+WHERE EXISTS (
+  SELECT 1 FROM contact_tags AS ct WHERE ct.contact_id = c.id AND ct.tag = 'paid'
+)
+ORDER BY c.id;
+```
+
 ## Changing the schema and porting to Postgres
 
 Never edit an applied migration. Add the next numbered `.sql` file to

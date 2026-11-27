@@ -5,6 +5,7 @@ Back to the [board](README.md). Dates are absolute (YYYY-MM-DD). Acceptance numb
 ## Status snapshot
 
 <!-- newest first: one entry per recently accepted, committed or in-flight task -->
+- 2026-11-27: T14 accepted (agy-sha gemini-4-neon high): tags preset, sendable/export --tag, attributes.tags. Director removed its ad-hoc SQL parser that made v_contact_tags.tags readable (kept D33 fail-closed; preset declares tags safe instead).
 - 2026-11-27: T13 accepted (Codex gpt-leon gpt-6.2-sol high): deferred R5-2…R5-7 fixed, 7 regression tests. D37 contact tags by director (rules in meta.md + overrides/tags.yaml, migration 0003, masked copy classifies contact_tags). User: Listmonk not deployed yet, prepare everything before it.
 - 2026-11-27: D36 (same address under several user ids in one source: latest user wins, empty name/locale filled, other rows stacked in raw_fields._merged_rows). Rule questions reviewed by Fable 5.2 on OpenCode (R7, read-only, user: "以他的推荐为准"); director implemented its recommendations and defect fixes (merge logic is not outsourced).
 - 2026-11-27: one more real source onboarded (add-source, user answered meta.md questions, blocked/suspended users recorded as suppressions by script without reading addresses, dry-run, merge, check-domains --dns --auto-accept). Masked output only; names and counts stay out of the repo.

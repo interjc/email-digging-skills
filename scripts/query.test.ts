@@ -112,3 +112,68 @@ test('query CLI masks fields, aliases, embedded addresses, JSON and diagnostics'
   assert.match(redirected.stderr, /redirected output directory/);
   assert.deepEqual(fs.readdirSync(layout.masked), []);
 });
+
+test('D37: query CLI --preset tags, --preset sendable --tag, unknown tag warning, and usage errors', (t) => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'query-tags-test-'));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const layout = workspaceLayout(ws);
+  for (const dir of layoutDirs(layout)) fs.mkdirSync(dir, { recursive: true });
+  const db = openDb(layout.dbPath);
+  migrate(db, migrations);
+  db.exec(`
+    INSERT INTO sources (name, kind, priority, updated_at) VALUES ('shop', 'product', 1, '2026');
+    INSERT INTO contacts (id, email, email_domain, name, email_status, created_at, updated_at) VALUES
+      (1, 'alice@example.com', 'example.com', 'Alice Example', 'valid', '2026', '2026'),
+      (2, 'bob@example.com', 'example.com', 'Bob Example', 'valid', '2026', '2026'),
+      (3, 'carol@example.com', 'example.com', 'Carol Example', 'valid', '2026', '2026');
+    INSERT INTO contact_sources (contact_id, source, raw_email) VALUES
+      (1, 'shop', 'alice@example.com'), (2, 'shop', 'bob@example.com'), (3, 'shop', 'carol@example.com');
+    INSERT INTO consents (contact_id, source, status) VALUES
+      (1, 'shop', 'granted'), (2, 'shop', 'granted'), (3, 'shop', 'granted');
+    INSERT INTO contact_tags (contact_id, tag, origin, rule) VALUES
+      (1, 'paid', 'shop', 'meta.md tags[0]'),
+      (1, 'plan:pro', 'shop', 'meta.md tags[1]'),
+      (2, 'plan:free', 'shop', 'meta.md tags[1]');
+  `);
+  db.close();
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, '--workspace', ws, ...args], { encoding: 'utf8' });
+
+  const tagsRes = run('--preset', 'tags');
+  assert.equal(tagsRes.status, 0, tagsRes.stderr);
+  assert.deepEqual(JSON.parse(tagsRes.stdout).rows, [
+    { tag: 'paid', contacts: 1, not_blocked: 1, strict: 1 },
+    { tag: 'plan:free', contacts: 1, not_blocked: 1, strict: 1 },
+    { tag: 'plan:pro', contacts: 1, not_blocked: 1, strict: 1 },
+  ]);
+
+  const sendAll = run('--preset', 'sendable');
+  assert.equal(sendAll.status, 0, sendAll.stderr);
+  const allData = JSON.parse(sendAll.stdout);
+  assert.equal(allData.count, 3);
+  assert.deepEqual(allData.rows.map((r: Record<string, unknown>) => [r.id, r.tags]), [
+    [1, ['paid', 'plan:pro']], [2, ['plan:free']], [3, []],
+  ]);
+
+  const sendFiltered = run('--preset', 'sendable', '--tag', 'paid', '--tag', 'plan:free');
+  assert.equal(sendFiltered.status, 0, sendFiltered.stderr);
+  assert.equal(sendFiltered.stderr, '');
+  const filtered = JSON.parse(sendFiltered.stdout);
+  assert.equal(filtered.count, 2);
+  assert.deepEqual(filtered.rows.map((r: Record<string, unknown>) => r.id), [1, 2]);
+
+  // Unknown tag: exit 0, zero rows, warning on stderr.
+  const unknown = run('--preset', 'sendable', '--tag', 'ghost');
+  assert.equal(unknown.status, 0, unknown.stderr);
+  assert.deepEqual(JSON.parse(unknown.stdout), { rows: [], count: 0 });
+  assert.match(unknown.stderr, /no contact has tag ghost/);
+
+  // --tag with another preset or --sql → usage error (exit 1).
+  for (const badArgs of [
+    ['--preset', 'sources', '--tag', 'paid'],
+    ['--sql', 'SELECT 1', '--tag', 'paid'],
+  ]) {
+    const bad = run(...badArgs);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /--tag is only supported with --preset sendable/);
+  }
+});

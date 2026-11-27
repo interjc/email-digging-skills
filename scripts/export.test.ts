@@ -111,7 +111,7 @@ test('export writes only eligible local CSV rows, masks summaries, audits succes
     assert.equal(files.length, 1);
     assert.match(files[0]!, /^listmonk-(strict|not_blocked)-\d{8}T\d{6}Z\.csv$/);
     const csv = fs.readFileSync(path.join(layout.exports, files[0]!), 'utf8');
-    const attributes = JSON.stringify({ sources: ['meet', 'shop'], flags: ['role_address'], locale: 'ja', email_status: 'role' });
+    const attributes = JSON.stringify({ sources: ['meet', 'shop'], flags: ['role_address'], locale: 'ja', email_status: 'role', tags: [] });
     assert.ok(csv.startsWith(`email,name,attributes\r\ngranted@example.com,"Test ""quoted"", name","${attributes.replaceAll('"', '""')}"\r\n`));
     assert.doesNotMatch(csv, /denied@|suppressed@|orphan@/);
     assert.equal(csv.includes('unknown@example.com'), list === 'not_blocked');
@@ -135,5 +135,80 @@ test('export writes only eligible local CSV rows, masks summaries, audits succes
     assert.ok(events.every((r) => typeof r.started_at === 'string' && typeof r.finished_at === 'string'));
   } finally {
     after.close();
+  }
+});
+
+test('D37: export --tag filters rows, includes attributes.tags, names the file safely, and records tags in sync_log', (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'export-tags-test-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const root = path.join(temp, 'test-root');
+  fs.mkdirSync(root);
+  const ws = path.join(temp, 'ws');
+  const layout = workspaceLayout(ws);
+  for (const dir of layoutDirs(layout)) fs.mkdirSync(dir, { recursive: true });
+  const db = openDb(layout.dbPath);
+  migrate(db, migrations);
+  db.exec(`
+    INSERT INTO sources (name, kind, priority, updated_at) VALUES ('shop', 'product', 1, '2026');
+    INSERT INTO contacts (id, email, email_domain, name, locale, email_status, flags, created_at, updated_at) VALUES
+      (1, 'alice@example.com', 'example.com', 'Alice', 'en', 'valid', '[]', '2026', '2026'),
+      (2, 'bob@example.com', 'example.com', 'Bob', 'ja', 'valid', '[]', '2026', '2026'),
+      (3, 'carol@example.com', 'example.com', 'Carol', NULL, 'valid', '[]', '2026', '2026');
+    INSERT INTO contact_sources (contact_id, source, raw_email) VALUES
+      (1, 'shop', 'alice@example.com'), (2, 'shop', 'bob@example.com'), (3, 'shop', 'carol@example.com');
+    INSERT INTO consents (contact_id, source, status) VALUES
+      (1, 'shop', 'granted'), (2, 'shop', 'granted'), (3, 'shop', 'granted');
+    INSERT INTO contact_tags (contact_id, tag, origin, rule) VALUES
+      (1, 'plan:pro', 'shop', 'meta.md tags[0]'),
+      (1, 'paid', 'shop', 'meta.md tags[1]'),
+      (2, 'plan:free', 'shop', 'meta.md tags[0]');
+  `);
+  db.close();
+  const entry = `
+    import { main } from ${JSON.stringify(new URL('./export.ts', import.meta.url).href)};
+    import { runCli } from ${JSON.stringify(new URL('./lib/cli.ts', import.meta.url).href)};
+    await runCli(() => main(process.argv.slice(2), process.argv[1]));
+  `;
+  const run = (...args: string[]) => spawnSync(process.execPath,
+    ['--input-type=module', '--eval', entry, '--', root, '--workspace', ws, ...args], { encoding: 'utf8' });
+
+  const one = run('--provider', 'listmonk', '--tag', 'plan:pro', '--json');
+  assert.equal(one.status, 0, one.stderr);
+  assert.equal(one.stderr, '');
+  const onePlan = JSON.parse(one.stdout);
+  assert.equal(onePlan.to_add, 1);
+  assert.match(path.basename(onePlan.export_file), /^listmonk-strict-tag-plan_pro-\d{8}T\d{6}Z\.csv$/);
+  const oneCsv = fs.readFileSync(onePlan.export_file, 'utf8');
+  assert.equal(oneCsv.includes('alice@example.com'), true);
+  assert.equal(oneCsv.includes('bob@example.com'), false);
+  assert.equal(oneCsv.includes('carol@example.com'), false);
+  const aliceAttrs = JSON.stringify({ sources: ['shop'], flags: [], locale: 'en', email_status: 'valid', tags: ['paid', 'plan:pro'] });
+  assert.equal(oneCsv, `email,name,attributes\r\nalice@example.com,Alice,"${aliceAttrs.replaceAll('"', '""')}"\r\n`);
+
+  const multi = run('--provider', 'listmonk', '--tag', 'plan:pro', '--tag', 'plan:free', '--json');
+  assert.equal(multi.status, 0, multi.stderr);
+  const multiPlan = JSON.parse(multi.stdout);
+  assert.equal(multiPlan.to_add, 2);
+  assert.match(path.basename(multiPlan.export_file), /^listmonk-strict-tag-plan_pro-and-1-more-\d{8}T\d{6}Z\.csv$/);
+  const multiCsv = fs.readFileSync(multiPlan.export_file, 'utf8');
+  assert.equal(multiCsv.includes('alice@example.com'), true);
+  assert.equal(multiCsv.includes('bob@example.com'), true);
+  assert.equal(multiCsv.includes('carol@example.com'), false);
+
+  const missing = run('--provider', 'listmonk', '--tag', 'unknown-tag', '--json');
+  assert.equal(missing.status, 0, missing.stderr);
+  assert.match(missing.stderr, /no contact has tag unknown-tag/);
+  assert.equal(JSON.parse(missing.stdout).to_add, 0);
+
+  const check = openDb(layout.dbPath, { readonly: true });
+  try {
+    const events = check.prepare('SELECT counts FROM sync_log ORDER BY id').all();
+    assert.deepEqual(events.map((r) => JSON.parse(String(r.counts))), [
+      { to_add: 1, to_update: 0, to_remove: 0, tags: ['plan:pro'] },
+      { to_add: 2, to_update: 0, to_remove: 0, tags: ['plan:pro', 'plan:free'] },
+      { to_add: 0, to_update: 0, to_remove: 0, tags: ['unknown-tag'] },
+    ]);
+  } finally {
+    check.close();
   }
 });
