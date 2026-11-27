@@ -185,6 +185,68 @@ Rows of the same address in one source are merged into one `contact_sources` row
   row inside `_merged_rows`. When you query for them, scan `_merged_rows` too, treat a marker on any
   row as applying to the address, and record it in `overrides/suppressions.yaml`.
 
+## Tags
+
+Tags (D37) are labels for filtering lists, such as "paid" or a course name. A human writes the
+rules; the merge applies them on every run and stores the result in `contact_tags`.
+
+**Source rules** live in the source's `meta.md`, under `tags:`. Each rule names an original column
+(`field`, the header as it appears in `raw_fields`) and at most one test:
+
+| Test | Matches when the cell… |
+|---|---|
+| (none) or `nonempty: true` | is not empty |
+| `equals: <value or list>` | equals one of the values |
+| `not_equals: <value or list>` | is not empty and equals none of the values |
+| `gt`, `gte`, `lt`, `lte: <number>` | is a number (commas and currency signs ignored) in that range |
+| `within_days: <n>` | is a date at most `n` days before the run (so the tag can change between runs) |
+
+Text comparisons ignore case, full-width forms and surrounding spaces. A rule matches an address
+when **any** of its rows in that source matches, so every user id of one address counts (D36).
+
+A tag may contain `{value}`; then `map` is required and turns each cell value into the text put in
+its place. A value missing from `map` gives no tag, and the merge warns with a count, never the
+value. Cell values are never used as tag names directly.
+
+```yaml
+tags:
+  - tag: plan:{value}
+    field: Plan
+    map:
+      Free: free
+      Pro (yearly): pro
+  - tag: paid
+    field: Paid Orders
+    gt: 0
+  - tag: active
+    field: Last Login
+    within_days: 90
+```
+
+**Derived rules** live in `overrides/tags.yaml`, a list applied in order after the source rules.
+Every condition given must hold, and a later rule sees the tags of earlier ones:
+
+| Key | Holds when the contact… |
+|---|---|
+| `any_tags`, `all_tags`, `none_tags` | has any, all or none of these tags |
+| `any_sources`, `all_sources` | is in any or all of these sources |
+| `min_sources` (+ optional `kind`) | is in at least this many sources (of that kind) |
+
+```yaml
+- tag: paid-any
+  any_tags: [paid, plan:pro]
+- tag: free-only
+  all_tags: [plan:free]
+  none_tags: [paid-any]
+- tag: events-2plus
+  min_sources: 2
+  kind: event
+```
+
+The merge warns when a rule's column is in no row of its source, and when a derived rule refers
+to a tag no contact has or to an unknown source. `clean-and-merge` prints the contact count per
+tag, and the run report has a tag table.
+
 ## Human overrides
 
 Put each YAML list in the named file under `workspace/overrides/`. The scripts read the
@@ -233,6 +295,9 @@ Matches are rejected as `excluded_by_override`.
 
 Conflicting entries for the same key in one override file: the last entry wins and the report
 warns. An exclusion matches either the address before or after an accepted typo correction.
+
+
+**`tags.yaml`** — derived tag rules, not addresses. See [tags](#tags).
 
 ## Cleaning report
 

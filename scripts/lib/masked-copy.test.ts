@@ -5,10 +5,99 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { migrate, openDb } from './db.ts';
 import { hmacLocalPart } from './mask.ts';
-import { writeMaskedCopy } from './masked-copy.ts';
+import { buildShape, writeMaskedCopy } from './masked-copy.ts';
 import { layoutDirs, workspaceLayout } from './paths.ts';
 
 const migrations = path.resolve(import.meta.dirname, '../../schema/migrations');
+
+test('R5-5: a failed second rename preserves the previous pair or leaves no artifacts', (t) => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'mask-copy-publication-'));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const layout = workspaceLayout(ws);
+  for (const dir of layoutDirs(layout)) fs.mkdirSync(dir, { recursive: true });
+  const source = openDb(layout.dbPath);
+  migrate(source, migrations);
+  source.close();
+  const opts = { key: 'fixture-mask-key', keepDomain: true, shape: true };
+  const dbPath = path.join(layout.masked, 'mail-list-masked.sqlite');
+  const shapePath = path.join(layout.masked, 'shape.json');
+  const shapeTarget = path.join(fs.realpathSync(layout.masked), 'shape.json');
+  const rename = fs.renameSync;
+  let injected = 0;
+  const failPublication = () => {
+    const mock = t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (to === shapeTarget) {
+        injected++;
+        throw new Error('injected shape rename failure');
+      }
+      rename(from, to);
+    });
+    try {
+      assert.throws(() => writeMaskedCopy(layout, migrations, opts), /injected shape rename failure/);
+    } finally {
+      mock.mock.restore();
+    }
+  };
+
+  failPublication();
+  assert.deepEqual(fs.readdirSync(layout.masked), []);
+  fs.writeFileSync(dbPath, 'previous database');
+  fs.writeFileSync(shapePath, 'previous shape');
+  failPublication();
+  assert.equal(injected, 2);
+  assert.equal(fs.readFileSync(dbPath, 'utf8'), 'previous database');
+  assert.equal(fs.readFileSync(shapePath, 'utf8'), 'previous shape');
+  assert.deepEqual(fs.readdirSync(layout.masked).sort(), ['mail-list-masked.sqlite', 'shape.json']);
+
+  writeMaskedCopy(layout, migrations, { ...opts, shape: false });
+  assert.deepEqual(fs.readdirSync(layout.masked), ['mail-list-masked.sqlite']);
+});
+
+test('R5-6: shape uses current imports and attributes fields only to the representative row’s file', () => {
+  const db = openDb(':memory:');
+  try {
+    migrate(db, migrations);
+    db.exec(`
+      INSERT INTO sources (name, kind, priority, updated_at)
+        VALUES ('active', 'other', 1, '2026'), ('retained', 'other', 2, '2025');
+      INSERT INTO runs (id, command, started_at, status) VALUES
+        ('old', 'clean-and-merge', '2025', 'ok'), ('current', 'clean-and-merge', '2026', 'ok');
+      INSERT INTO imports (run_id, source, file, sha256, encoding, rows_read, imported_at) VALUES
+        ('old', 'active', 'removed.csv', 'hash', 'cp932', 51, '2025'),
+        ('old', 'active', 'a.csv', 'hash', 'cp932', 99, '2025'),
+        ('old', 'retained', 'retained.csv', 'hash', 'utf-8', 1, '2025'),
+        ('current', 'active', 'a.csv', 'hash', 'utf-8', 3, '2026'),
+        ('current', 'active', 'b.csv', 'hash', 'utf-8', 2, '2026'),
+        ('current', 'active', 'empty.csv', 'hash', 'utf-8', 0, '2026');
+      INSERT INTO contacts (id, email, email_domain, email_status, flags, created_at, updated_at) VALUES
+        (1, 'shared@example.com', 'example.com', 'typo_suspect', '["typo_suspect"]', '2026', '2026'),
+        (2, 'one@example.com', 'example.com', 'valid', '[]', '2026', '2026'),
+        (3, 'two@example.com', 'example.com', 'valid', '[]', '2026', '2026');
+      INSERT INTO contact_sources (contact_id, source, raw_email, raw_fields, files) VALUES
+        (1, 'active', 'shared@example.com', '{"Shared":null,"_merged_rows":[{"file":"a.csv","row_number":2,"fields":{"Ignored":"x"}}]}', '["a.csv","b.csv"]'),
+        (2, 'active', 'one@example.com', '{"A":null,"_merged_rows_omitted":5}', '["a.csv"]'),
+        (3, 'active', 'two@example.com', '{"B":"x"}', '["b.csv"]');
+      INSERT INTO rejected_rows (run_id, source, file, row_number, raw_value, reason) VALUES
+        ('old', 'active', 'a.csv', 1, NULL, 'empty'), ('old', 'active', 'removed.csv', 1, NULL, 'empty'),
+        ('current', 'active', 'a.csv', 3, NULL, 'invalid_syntax');
+    `);
+    const [active, retained] = buildShape(db).sources;
+    assert.equal(active?.rows_read, 5);
+    assert.deepEqual(active?.encodings, ['utf-8']);
+    assert.deepEqual(active?.files.map((file) => [file.file, file.rows_read, file.represented_contacts, file.null_rates, file.reject_reasons]), [
+      ['a.csv', 3, 2, { A: 1 }, { invalid_syntax: 1 }],
+      ['b.csv', 2, 2, { B: 0.5, Shared: 1 }, {}],
+      ['empty.csv', 0, 0, {}, {}],
+    ]);
+    assert.deepEqual(active?.files.map((file) => [file.field_contacts, file.statuses, file.flags]), [
+      [1, { valid: 1 }, {}], [2, { valid: 1 }, {}], [0, {}, {}],
+    ]);
+    assert.deepEqual(active?.columns, ['A', 'B', 'Shared']);
+    assert.equal(retained?.rows_read, 1);
+  } finally {
+    db.close();
+  }
+});
 
 test('masked copy is deterministic, preserves constraints, and never copies raw addresses or names', (t) => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'mask-copy-test-'));

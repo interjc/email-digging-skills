@@ -11,6 +11,28 @@ const cli = path.join(import.meta.dirname, 'query.ts');
 const migrations = path.resolve(import.meta.dirname, '../schema/migrations');
 const unmaskedAddress = /[@＠][a-z0-9-]+\./i;
 
+test('R5-4: query --out refuses a held workspace lock and publishes no partial CSV on error', (t) => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'query-export-test-'));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const layout = workspaceLayout(ws);
+  for (const dir of layoutDirs(layout)) fs.mkdirSync(dir, { recursive: true });
+  openDb(layout.dbPath).close();
+  const run = (sql: string) => spawnSync(process.execPath, [cli, '--workspace', ws, '--sql', sql, '--out'], { encoding: 'utf8' });
+  const lock = path.join(ws, '.lock');
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, command: 'export', started_at: '2026' }));
+  const busy = run('SELECT 1');
+  assert.equal(busy.status, 2);
+  assert.match(busy.stderr, /workspace is in use/);
+  assert.deepEqual(fs.readdirSync(layout.exports), []);
+  fs.unlinkSync(lock);
+
+  const failed = run('SELECT 1 AS value UNION ALL SELECT abs(-9223372036854775808)');
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /integer overflow/);
+  assert.deepEqual(fs.readdirSync(layout.exports), []);
+  assert.equal(fs.existsSync(lock), false);
+});
+
 test('query CLI masks fields, aliases, embedded addresses, JSON and diagnostics', (t) => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'query-test-'));
   t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
@@ -62,6 +84,7 @@ test('query CLI masks fields, aliases, embedded addresses, JSON and diagnostics'
   const diagnostics = run('--unknown@example.com');
   assert.equal(diagnostics.status, 1);
   assert.doesNotMatch(diagnostics.stdout + diagnostics.stderr, unmaskedAddress);
+  fs.unlinkSync(path.join(ws, '.lock'));
 
   const query = ['--sql', 'SELECT email, name FROM contacts ORDER BY id', '--limit', '1', '--json'];
   assert.equal(JSON.parse(run(...query).stdout).rows.length, 1);

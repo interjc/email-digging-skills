@@ -10,6 +10,39 @@ import { layoutDirs, workspaceLayout } from './lib/paths.ts';
 
 const migrations = path.resolve(import.meta.dirname, '../schema/migrations');
 
+test('R5-2: SQLite write and commit contention leave no CSV or audit row', (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'export-contention-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const root = path.join(temp, 'test-root');
+  fs.mkdirSync(root);
+  const layout = workspaceLayout(path.join(temp, 'export-ws'));
+  for (const dir of layoutDirs(layout)) fs.mkdirSync(dir, { recursive: true });
+  const blocker = openDb(layout.dbPath);
+  t.after(() => blocker.close());
+  migrate(blocker, migrations);
+  const entry = `
+    import { main } from ${JSON.stringify(new URL('./export.ts', import.meta.url).href)};
+    import { runCli } from ${JSON.stringify(new URL('./lib/cli.ts', import.meta.url).href)};
+    await runCli(() => main(process.argv.slice(2), process.argv[1]));
+  `;
+
+  for (const begin of ['BEGIN IMMEDIATE', 'BEGIN']) {
+    blocker.exec(begin);
+    try {
+      blocker.prepare('SELECT count(*) FROM sync_log').get(); // BEGIN acquires a read lock on first read.
+      const failed = spawnSync(process.execPath, [
+        '--input-type=module', '--eval', entry, '--', root, '--workspace', layout.workspace, '--provider', 'listmonk',
+      ], { encoding: 'utf8' });
+      assert.equal(failed.status, 1, failed.stderr);
+      assert.match(failed.stderr, /database is locked/);
+      assert.deepEqual(fs.readdirSync(layout.exports), [], begin);
+    } finally {
+      blocker.exec('ROLLBACK');
+    }
+    assert.equal(blocker.prepare('SELECT count(*) AS n FROM sync_log').get()?.n, 0);
+  }
+});
+
 test('export writes only eligible local CSV rows, masks summaries, audits success and failure, and refuses apply', async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'export-test-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));

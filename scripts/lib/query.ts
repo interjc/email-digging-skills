@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from 'node:sqlite';
 import { backupStamp } from './db.ts';
+import { writeFileInWorkspace } from './fsafe.ts';
 import { maskEmail, maskName, maskValue } from './mask.ts';
 import { sanitizeText } from './sanitize.ts';
 import type { ProviderList } from './types.ts';
@@ -85,7 +86,7 @@ export function presetQuery(name: string, opts: { source?: string; notIn?: strin
 }
 
 const TRIVIA = /^(?:[\s\uFEFF]+|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))*/u;
-const SQL_TOKEN = /^\s*(?:--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[a-z_][\w$]*|.)/isu;
+const SQL_TOKEN = /^\s*(?:--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[\p{L}_][\p{L}\p{N}_$]*|.)/su;
 
 /** Check the operation after the CTE list; SQLite also accepts WITH followed by a write. */
 function startsWithSelect(sql: string): boolean {
@@ -263,42 +264,30 @@ export function requireOutputDir(workspace: string, dir: string): string {
   return real;
 }
 
-export function writeCsv(dir: string, stem: string, headers: string[], writeRows: (emit: EmitRow) => void): string {
+export function writeCsv(
+  dir: string, stem: string, headers: string[], writeRows: (emit: EmitRow) => void, workspace = dir,
+): string {
   const stamp = `${stem}-${backupStamp()}`;
-  let file: string;
-  let fd: number;
-  for (let suffix = 0; ; suffix++) {
-    file = path.join(dir, `${stamp}${suffix ? `-${suffix}` : ''}.csv`);
-    try {
-      fd = fs.openSync(file, 'wx', 0o600);
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  // CLI callers hold the workspace lock while choosing a name and publishing.
+  let name = `${stamp}.csv`;
+  for (let suffix = 1; fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false }); suffix++) {
+    name = `${stamp}-${suffix}.csv`;
+  }
+  return writeFileInWorkspace(dir, name, (fd) => {
+    function line(values: readonly SQLOutputValue[]): void {
+      const cells = values.map((value) => {
+        const text = value instanceof Uint8Array ? Buffer.from(value).toString('hex') : String(value ?? '');
+        return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+      });
+      fs.writeFileSync(fd, `${cells.join(',')}\r\n`);
     }
-  }
-  function line(values: readonly SQLOutputValue[]): void {
-    const cells = values.map((value) => {
-      const text = value instanceof Uint8Array ? Buffer.from(value).toString('hex') : String(value ?? '');
-      return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-    });
-    fs.writeFileSync(fd, `${cells.join(',')}\r\n`);
-  }
-  try {
-    try {
-      line(headers);
-      writeRows(line);
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch (err) {
-    fs.unlinkSync(file);
-    throw err;
-  }
-  return file;
+    line(headers);
+    writeRows(line);
+  }, { workspace });
 }
 
 export function executeQuery(
-  db: DatabaseSync, query: Query, limit: number, exportsDir?: string,
+  db: DatabaseSync, query: Query, limit: number, output?: { workspace: string; dir: string },
 ): { rows: Record<string, unknown>[]; count?: number } | { export_file: string; row_count: number } {
   db.exec('PRAGMA query_only = ON');
   const stmt = prepareReadOnly(db, query.sql);
@@ -308,14 +297,14 @@ export function executeQuery(
   if (new Set(names).size !== names.length) throw new Error('Give duplicate result columns distinct aliases.');
   stmt.setReadBigInts(true);
 
-  if (exportsDir !== undefined) {
+  if (output !== undefined) {
     let row_count = 0;
-    const export_file = writeCsv(exportsDir, 'query', names, (emit) => {
+    const export_file = writeCsv(output.dir, 'query', names, (emit) => {
       for (const row of stmt.iterate(...args)) {
         emit(names.map((name) => row[name] ?? null));
         row_count++;
       }
-    });
+    }, output.workspace);
     return { export_file, row_count };
   }
 

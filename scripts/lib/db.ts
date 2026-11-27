@@ -4,17 +4,30 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { resolveWorkspaceDatabase } from './paths.ts';
 
 export interface OpenDbOpts {
   readonly?: boolean;
 }
 
+function checkedDbPath(dbPath: string): string {
+  const dir = path.dirname(dbPath);
+  return path.basename(dbPath) === 'mail-list.sqlite' && path.basename(dir) === 'database'
+    ? resolveWorkspaceDatabase(path.dirname(dir))
+    : dbPath;
+}
+
 export function openDb(dbPath: string, opts: OpenDbOpts = {}): DatabaseSync {
-  const db = new DatabaseSync(dbPath, { readOnly: opts.readonly === true });
-  db.exec('PRAGMA foreign_keys = ON');
-  // A read-only connection cannot change the journal mode; the writer already set it.
-  if (opts.readonly !== true) db.exec('PRAGMA journal_mode = DELETE');
-  return db;
+  const db = new DatabaseSync(checkedDbPath(dbPath), { readOnly: opts.readonly === true });
+  try {
+    db.exec('PRAGMA foreign_keys = ON');
+    // A read-only connection cannot change the journal mode; the writer already set it.
+    if (opts.readonly !== true) db.exec('PRAGMA journal_mode = DELETE');
+    return db;
+  } catch (err) {
+    db.close();
+    throw err;
+  }
 }
 
 const MIGRATION_FILE = /^(\d{4})_[A-Za-z0-9_.-]+\.sql$/;
@@ -75,6 +88,7 @@ const BACKUP_FILE = /^mail-list-(\d{8}T\d{6}Z)(?:-(\d+))?\.sqlite$/;
  * oldest backups beyond `keep`. Returns the new backup path, or null when the database does not exist.
  */
 export function backupDb(dbPath: string, backupsDir: string, keep: number, now: Date = new Date()): string | null {
+  dbPath = checkedDbPath(dbPath);
   if (!fs.existsSync(dbPath)) return null;
   fs.mkdirSync(backupsDir, { recursive: true });
 

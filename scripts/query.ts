@@ -1,6 +1,7 @@
 // Read-only inspection. Full results are written only to output/exports/ when requested.
 import { parseCliArgs, printWarnings, runCli } from './lib/cli.ts';
 import { openDb } from './lib/db.ts';
+import { withWorkspaceLock } from './lib/lock.ts';
 import { requireWorkspace } from './lib/paths.ts';
 import { executeQuery, parseList, presetQuery, printJson, printText, requireOutputDir } from './lib/query.ts';
 
@@ -22,16 +23,23 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   const query = values.sql !== undefined ? { sql: String(values.sql) } : presetQuery(String(values.preset), {
     source: values.source as string | undefined, notIn: values['not-in'] as string | undefined, list: parseList(values.list),
   });
-  const db = openDb(layout.dbPath, { readonly: true });
-  try {
-    db.exec('BEGIN');
-    const exportsDir = values.out === true ? requireOutputDir(workspace, layout.exports) : undefined;
-    const result = executeQuery(db, query, limit, exportsDir);
-    db.exec('COMMIT');
-    if ('export_file' in result && values.json !== true) printText(`${result.export_file} (${result.row_count} rows)`);
-    else printJson(result);
-  } finally {
-    db.close();
+  const run = () => {
+    const output = values.out === true ? { workspace, dir: requireOutputDir(workspace, layout.exports) } : undefined;
+    const db = openDb(layout.dbPath, { readonly: true });
+    try {
+      db.exec('BEGIN');
+      const result = executeQuery(db, query, limit, output);
+      db.exec('COMMIT');
+      return result;
+    } finally {
+      db.close();
+    }
+  };
+  const result = values.out === true ? await withWorkspaceLock(workspace, 'query --out', run) : run();
+  if ('export_file' in result && values.json !== true) {
+    printText(`${result.export_file} (${result.row_count} rows)`);
+  } else {
+    printJson(result);
   }
 }
 

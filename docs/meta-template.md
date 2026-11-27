@@ -71,6 +71,7 @@ exported_at: null
 | `consent_values` | Optional `granted` and `denied` lists of raw cell strings. Quote strings such as `'1'` and `'true'`. When present, only listed values count. | If omitted, use the [default value table](consent-policy.md#default-value-table). |
 | `consent_basis` | Collection basis: `opt_in`, `transactional` or `unknown`. See [source-level consent](consent-policy.md#source-level-basis-and-configuration). | Use explicit `unknown` when you cannot establish the basis. |
 | `exported_at` | Source export date, `YYYY-MM-DD`, used in the merge priority for unlisted sources. | Use explicit `null` if unknown. |
+| `tags` | Optional list of tag rules (D37): `{ tag, field, <test> }`. See [tags](cleaning-rules.md#tags). | No tags from this source. |
 | `dir` | Absolute source directory filled by the loader. | Do not write it in frontmatter. |
 
 Omitted `label` and `exported_at` become null; omitted `consent_basis` becomes `unknown`. Unknown

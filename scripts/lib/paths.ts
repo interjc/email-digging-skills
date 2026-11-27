@@ -148,6 +148,31 @@ function isInside(child: string, parent: string): boolean {
   return rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel);
 }
 
+/** Resolve the SQLite target before opening it, including when init has yet to create it. */
+export function resolveWorkspaceDatabase(workspace: string): string {
+  const layout = workspaceLayout(workspace);
+  const realWorkspace = realpathLoose(workspace);
+  let realParent = realWorkspace;
+  for (const target of [layout.database, layout.dbPath]) {
+    let real: string;
+    try {
+      real = fs.lstatSync(target, { throwIfNoEntry: false }) === undefined
+        ? path.join(realParent, path.basename(target))
+        : fs.realpathSync(target);
+    } catch {
+      throw new PreconditionError(`The database path (${target}) cannot be resolved.`, 'restore the database directory and file within the workspace.');
+    }
+    if (!isInside(real, realWorkspace)) {
+      throw new PreconditionError(
+        `The database path (${target}) resolves outside the workspace (${realWorkspace}).`,
+        'restore the database directory and file within the workspace.',
+      );
+    }
+    realParent = real;
+  }
+  return realParent;
+}
+
 function git(root: string, args: string[], input?: string): { status: number; stdout: string } {
   // check-ignore rejects --literal-pathspecs; every other call here passes paths as pathspecs.
   const literal = args[0] === 'check-ignore' ? [] : ['--literal-pathspecs'];
@@ -261,6 +286,12 @@ export function checkWorkspaceSafety(workspace: string, root: string = repoRoot(
   const realRoot = realpathLoose(root);
   const layout = workspaceLayout(workspace);
   const realWs = realpathLoose(workspace);
+  try {
+    resolveWorkspaceDatabase(workspace);
+  } catch (err) {
+    if (!(err instanceof PreconditionError)) throw err;
+    result.problems.push(err.message);
+  }
 
   // Where does every relevant path live? Layout directories are resolved one by one (a symlinked
   // `resources` of an external workspace points somewhere else entirely).

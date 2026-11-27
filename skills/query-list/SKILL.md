@@ -34,12 +34,12 @@ node scripts/query.ts --sql "SELECT id, email, name FROM v_sendable_strict ORDER
 node scripts/query.ts --preset sendable --out [--workspace <path>] [--json]
 ```
 
-Exit codes: `0` ok; `1` invalid flags, non-SELECT SQL, or duplicate column names; `2` workspace precondition failed.
+Exit code `0` means the query succeeded. Code `1` covers query or output errors. Code `2` covers workspace preconditions (including a database outside the workspace) or a held workspace lock when using `--out`.
 
 ## Reading the output
 
 - Without `--out`: prints sanitized JSON `{ "rows": [...], "count"?: number }` (`--preset sendable` includes total `count` alongside `--limit`-capped `rows`). Select real columns (for example `SELECT cs.source, count(*) ...`) rather than expressions when you need readable values: an expression such as `s.name || ''` or `max(name)` is masked.
-- With `--out`: writes `output/exports/query-<timestamp>.csv` (mode `0600`) and prints only `<path> (<N> rows)` (or `{ "export_file", "row_count" }` with `--json`).
+- With `--out`, the command holds the workspace lock and renames the completed file to `output/exports/query-<timestamp>.csv` (mode `0600`). It prints only `<path> (<N> rows)` (or `{ "export_file", "row_count" }` with `--json`).
 
 ## Human decisions and where they live
 

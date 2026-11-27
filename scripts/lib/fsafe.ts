@@ -42,7 +42,7 @@ function isInside(child: string, parent: string): boolean {
  * `name` must be a plain file name. Returns `<dir>/<name>` as given. Nothing is written when refused.
  */
 export function writeFileInWorkspace(
-  dir: string, name: string, content: string | Uint8Array, opts: WriteInWorkspaceOpts,
+  dir: string, name: string, content: string | Uint8Array | ((fd: number) => void), opts: WriteInWorkspaceOpts,
 ): string {
   if (name !== path.basename(name) || name === '' || name === '.' || name === '..' || name.includes('\0')) {
     throw new Error(`invalid file name: ${name}`);
@@ -67,8 +67,14 @@ export function writeFileInWorkspace(
   }
 
   const tmp = path.join(finalDir, `.${name}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
-  fs.writeFileSync(tmp, content, { flag: 'wx', mode: opts.mode ?? 0o600 });
+  const fd = fs.openSync(tmp, 'wx', opts.mode ?? 0o600);
   try {
+    try {
+      if (typeof content === 'function') content(fd);
+      else fs.writeFileSync(fd, content);
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(tmp, path.join(finalDir, name));
   } catch (err) {
     fs.rmSync(tmp, { force: true });

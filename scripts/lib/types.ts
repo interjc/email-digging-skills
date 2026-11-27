@@ -117,8 +117,52 @@ export interface SourceMeta {
   consent_values?: { granted?: string[]; denied?: string[] };
   consent_basis: ConsentBasis;
   exported_at: string | null;    // YYYY-MM-DD
+  /** D37: tag rules evaluated on every row of this source (meta.md `tags:`). Missing = no source tags. */
+  tags?: SourceTagRule[];
   /** Absolute path of the source directory (filled by the loader, not written in meta.md). */
   dir: string;
+}
+
+// ---------------------------------------------------------------------------
+// Tags (D37): source rules in meta.md, derived rules in overrides/tags.yaml
+// ---------------------------------------------------------------------------
+
+/** Tag names: a letter or digit first, then letters, digits and `: . _ -`; at most 64 characters. */
+export const TAG_RE = /^[\p{L}\p{N}][\p{L}\p{N}:._-]{0,63}$/u;
+
+/** One test on one original column. Text comparisons ignore case, width and surrounding spaces. */
+export type TagTest =
+  | { op: 'equals'; values: string[] }
+  | { op: 'not_equals'; values: string[] }   // non-empty and none of the values
+  | { op: 'nonempty' }
+  | { op: 'gt' | 'gte' | 'lt' | 'lte'; number: number }
+  | { op: 'within_days'; days: number };     // a date in the column, at most `days` before the run
+
+export interface SourceTagRule {
+  /** Tag name, or a template with `{value}` (then `map` is required). */
+  tag: string;
+  /** Original column name (the key in raw_fields). */
+  field: string;
+  /** Missing = `nonempty` (or, for a template, "the value is a key of map"). */
+  test?: TagTest;
+  /** Template only: cell value → the text put in place of `{value}`. Unmapped values give no tag. */
+  map?: Record<string, string>;
+  /** Where the rule was written, for contact_tags.rule and messages (e.g. "meta.md tags[2]"). */
+  origin: string;
+}
+
+/** A tag from other tags and source membership; every condition given must hold. Evaluated in file order. */
+export interface DerivedTagRule {
+  tag: string;
+  any_tags?: string[];
+  all_tags?: string[];
+  none_tags?: string[];
+  any_sources?: string[];
+  all_sources?: string[];
+  /** At least this many current sources (of `kind`, when given). */
+  min_sources?: number;
+  kind?: SourceKind;
+  origin: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -134,6 +178,8 @@ export interface Overrides {
   consents: Array<{ email: string; source: string; status: ConsentStatus; note?: string }>;
   /** exclude.yaml: test accounts etc. `email` exact match or `pattern` (glob on normalized email). */
   exclude: Array<{ email?: string; pattern?: string; note?: string }>;
+  /** D37 tags.yaml: derived tag rules (missing file = none). */
+  tags?: DerivedTagRule[];
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +279,8 @@ export interface MergeStats {
    * D36: (address, source) groups with more than one row in this run (for example two user ids), how many
    * got `_merged_rows`, how many hit the cap, and the largest group. by_source lists sources with groups > 0.
    */
+  /** D37: contacts (not orphaned) per tag after this run, sorted by tag. */
+  tags: Array<{ tag: string; contacts: number }>;
   same_address_rows: {
     groups: number; stacked: number; capped: number; max_rows: number;
     by_source: Array<{ source: string; groups: number; stacked: number }>;

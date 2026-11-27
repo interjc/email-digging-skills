@@ -84,6 +84,19 @@ per-source decision from rows and overrides. It is not a history of consent chan
 | `evidence` | Nullable JSON. Source evidence has `column`, `value`, `file` and `row_number`; override evidence has `override`. |
 | `recorded_at` | When the consent was recorded, if available. |
 
+### `contact_tags`
+
+Tags per contact (D37), from the `tags:` rules in each source's `meta.md` and the derived rules in
+`overrides/tags.yaml`. The primary key is `(contact_id, tag, origin)`. Tag names come from the rules
+a human wrote, never directly from a cell value, so they hold no personal data.
+
+| Column | Meaning |
+|---|---|
+| `contact_id` | References `contacts.id`. |
+| `tag` | Tag name: a letter or digit first, then letters, digits and `: . _ -`, at most 64 characters. |
+| `origin` | The source whose rows gave the tag, or `*` for a derived tag. |
+| `rule` | Where the rule is written, for example `meta.md tags[2]` or `tags.yaml[1]`. |
+
 ### `suppressions`
 
 One row per distinct `(email, reason, source)`. The merge appends entries from human overrides
@@ -168,6 +181,10 @@ keep the backup. Upsert `sources` and `contacts`, rebuild the derived membership
 and replace current rejects for processed sources. Append new suppression and import entries.
 Record the run in `runs`; do not touch `schema_migrations` or `sync_log` as part of the merge.
 
+Tags are rebuilt like consents: rows of the merged sources and all derived rows (`origin = '*'`)
+are deleted and recomputed, and the rows of a source whose directory is gone stay. Derived tags
+are computed only for contacts that are not orphaned.
+
 Set `orphaned_at` when an address disappears from all sources, rather than deleting its
 contact. Clear it if the address returns. Neither sendable view includes orphaned contacts.
 Rerunning unchanged inputs preserves contact IDs and the merged contact, membership and
@@ -187,6 +204,7 @@ rebuild them.
 |---|---|
 | `v_not_blocked` | All `contacts` columns. Excludes orphaned and suppressed addresses and contacts with any `denied` consent. Does not require positive consent or filter out typo suspects. |
 | `v_sendable_strict` | All `contacts` columns. Requires membership in `v_not_blocked`, excludes `typo_suspect`, and requires either a `granted` consent or a membership in a source with `counts_as_opt_in = 1`. Default for export. |
+| `v_contact_tags` | `contact_id`, `tags` (a sorted JSON array of the contact's distinct tags). Contacts without tags have no row. |
 | `v_source_overlap` | `source_a`, `source_b`, `contacts` (the count). Counts shared contact IDs per ordered pair with a match. The diagonal gives each represented source's size; pairs with no shared contacts have no row. |
 
 The loose export needs an explicit flag and prints a warning. See the

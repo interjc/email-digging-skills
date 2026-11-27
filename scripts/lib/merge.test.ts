@@ -556,3 +556,67 @@ test('D36: an older file with later activity loses to the newest file; stacking 
   assert.equal(warnings.filter((m) => m.includes('_merged_rows')).length, 1);
   r.db.close();
 });
+
+test('D37: tags from meta.md rules over every row of an address, derived tags from tags.yaml, recomputed per run', async () => {
+  const w = d36Workspace({
+    'users_2025-06-01.csv': [
+      'User ID,Email,Name,Plan,Orders',
+      'U1,a@example.org,A,Free,0',
+      'U2,a@example.org,A,Web Course,1',
+      'U3,b@example.org,B,Free,0',
+      'U4,c@example.org,C,Mystery,0',
+    ].join('\n') + '\n',
+  }, '  email: Email\n  name: Name\n');
+  const metaPath = path.join(w.layout.resources, 'users-d36', 'meta.md');
+  const meta = fs.readFileSync(metaPath, 'utf8').replace('consent_basis:', [
+    'tags:',
+    '  - tag: plan:{value}',
+    '    field: Plan',
+    '    map:',
+    '      Free: free',
+    '      Web Course: web',
+    '  - tag: paid',
+    '    field: Orders',
+    '    gt: 0',
+    '  - tag: ghost',
+    '    field: No Such Column',
+    'consent_basis:',
+  ].join('\n'));
+  fs.writeFileSync(metaPath, meta);
+  fs.writeFileSync(path.join(w.layout.overrides, 'tags.yaml'), [
+    '- tag: free-only',
+    '  all_tags: [plan:free]',
+    '  none_tags: [paid]',
+    '- tag: anyone',
+    '  min_sources: 1',
+    '- tag: typo-ref',
+    '  any_tags: [plan:nope]',
+  ].join('\n') + '\n');
+  const { stats, warnings } = await run(w);
+  const tagsOf = (email: string) => all(w.db, `SELECT ct.tag, ct.origin, ct.rule FROM contact_tags ct JOIN contacts c ON c.id = ct.contact_id
+    WHERE c.email = ? ORDER BY ct.tag`, email).map((r) => `${String(r.tag)}@${String(r.origin)}`);
+  // a: both user ids count (D36): free and web plans, paid from the second row; not free-only.
+  assert.deepEqual(tagsOf('a@example.org'), ['anyone@*', 'paid@users-d36', 'plan:free@users-d36', 'plan:web@users-d36']);
+  assert.deepEqual(tagsOf('b@example.org'), ['anyone@*', 'free-only@*', 'plan:free@users-d36']);
+  assert.deepEqual(tagsOf('c@example.org'), ['anyone@*']);
+  assert.deepEqual(stats.tags, [
+    { tag: 'anyone', contacts: 3 }, { tag: 'free-only', contacts: 1 }, { tag: 'paid', contacts: 1 },
+    { tag: 'plan:free', contacts: 2 }, { tag: 'plan:web', contacts: 1 },
+  ]);
+  assert.ok(warnings.some((m) => m.includes('tags[2]') && m.includes('No Such Column')));
+  assert.ok(warnings.some((m) => m.includes('tags[0]') && m.includes('1 row(s)')), 'the unmapped plan is counted, not printed');
+  assert.ok(warnings.some((m) => m.includes('tags.yaml[3]') && m.includes('plan:nope')));
+  assert.equal(warnings.some((m) => m.includes('Mystery')), false);
+  const view = get(w.db, `SELECT v.tags FROM v_contact_tags v JOIN contacts c ON c.id = v.contact_id WHERE c.email = ?`, 'b@example.org');
+  assert.deepEqual(JSON.parse(String(view?.tags)), ['anyone', 'free-only', 'plan:free']);
+
+  // Re-run: identical. Then b pays: free-only goes away.
+  const first = all(w.db, 'SELECT contact_id, tag, origin, rule FROM contact_tags ORDER BY contact_id, tag, origin');
+  await run(w);
+  assert.deepEqual(all(w.db, 'SELECT contact_id, tag, origin, rule FROM contact_tags ORDER BY contact_id, tag, origin'), first);
+  const csv = path.join(w.layout.resources, 'users-d36', 'users_2025-06-01.csv');
+  fs.writeFileSync(csv, fs.readFileSync(csv, 'utf8').replace('U3,b@example.org,B,Free,0', 'U3,b@example.org,B,Free,3'));
+  await run(w);
+  assert.deepEqual(tagsOf('b@example.org'), ['anyone@*', 'paid@users-d36', 'plan:free@users-d36']);
+  w.db.close();
+});

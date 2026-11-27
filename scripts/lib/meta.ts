@@ -10,12 +10,13 @@ import { STANDARD_FIELDS } from './types.ts';
 import { byNameStem } from './read/order.ts';
 import { normalizeConsentToken } from './read/consent.ts';
 import { sanitizeText } from './sanitize.ts';
+import { parseSourceTagRules } from './tags.ts';
 
 export const SOURCE_NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const KINDS: SourceKind[] = ['product', 'event', 'other'];
 const BASES: ConsentBasis[] = ['opt_in', 'transactional', 'unknown'];
 const ENCODINGS: DeclaredEncoding[] = ['auto', 'utf-8', 'utf-8-sig', 'cp932', 'gb18030', 'utf-16le', 'utf-16be'];
-const TOP_KEYS = ['source', 'kind', 'label', 'files', 'columns', 'consent_values', 'consent_basis', 'exported_at'];
+const TOP_KEYS = ['source', 'kind', 'label', 'files', 'columns', 'consent_values', 'consent_basis', 'exported_at', 'tags'];
 const FILE_KEYS = ['name', 'encoding', 'sheet', 'header_row', 'table', 'query', 'delimiter'];
 const NON_DATA = new Set(['meta.md', 'meta.draft.md', 'notes.txt']);
 
@@ -253,6 +254,9 @@ export function loadMeta(dir: string, onWarning?: (message: string) => void): So
     }
   }
 
+  // tags (D37)
+  const tags = parseSourceTagRules(doc.tags, errors, warnings);
+
   if (errors.length > 0) throw new MetaError(abs, errors);
 
   if (onWarning) {
@@ -265,6 +269,7 @@ export function loadMeta(dir: string, onWarning?: (message: string) => void): So
 
   const meta: SourceMeta = { source, kind, label, files, columns, consent_basis, exported_at, dir: abs };
   if (consent_values) meta.consent_values = consent_values;
+  if (tags.length > 0) meta.tags = tags;
   return meta;
 }
 

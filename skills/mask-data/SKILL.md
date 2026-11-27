@@ -27,12 +27,14 @@ node scripts/mask-data.ts --hash-domain --shape [--workspace <path>]
 node scripts/mask-data.ts [--hash-domain] [--shape] [--workspace <path>] --json
 ```
 
-Exit codes: `0` ok; `1` schema mismatch or invalid JSON in database; `2` missing workspace, missing `MASK_HMAC_KEY`, or `.lock` held.
+Exit code `0` means the masked output was published. Code `1` covers database or output errors. Code `2` covers workspace preconditions (including a database outside the workspace), a missing `MASK_HMAC_KEY`, or a held `.lock`.
 
 ## Reading the output
 
 - Prints `<workspace>/output/masked/mail-list-masked.sqlite (<N> contacts; domains kept|hashed)`, optional `<workspace>/output/masked/shape.json`, and `Only output/masked/ may leave this machine. Review masked files before sharing.`
 - `--json` prints `{ masked_db, shape_file, keep_domain, rows, note }` with per-table row counts.
+- If publishing `shape.json` fails, the command restores the previous output. A successful run without `--shape` removes any earlier shape summary.
+- File row counts, encodings, and rejections use the source’s latest import batch. Each file’s `field_contacts` gives the number of retained representative rows behind its null rates. File statuses and flags count contacts recorded only in that source and file.
 
 ## Human decisions and where they live
 

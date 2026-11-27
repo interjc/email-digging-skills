@@ -1,4 +1,4 @@
-// Merge staged sources into the main SQLite database (D3, D8, D14, D15, D22, D23, D30, D36).
+// Merge staged sources into the main SQLite database (D3, D8, D14, D15, D22, D23, D30, D36, D37).
 // One transaction per call; the caller makes the backup first (backupDb) and creates the runs row.
 // D30: a real merge always gets every source with a meta.md, so contact fields, contact_sources and
 // consents are a full recompute from the current inputs. Sources whose directory (or meta.md) is gone
@@ -17,6 +17,7 @@ import { connect, ensureExtension, sqlStr } from './read/duck.ts';
 import { normalizeEmailCell } from './email/normalize.ts';
 import { maskEmail } from './mask.ts';
 import { countsAsOptIn, fileRanks, resolvePriority } from './priority.ts';
+import { evaluateDerivedTags, evaluateSourceTags } from './tags.ts';
 
 // ---------------------------------------------------------------------------
 // Staged data (rows.parquet / rejected.parquet written by stage.ts)
@@ -571,6 +572,74 @@ function mergeInTransaction(staged: StagedSource[], opts: MergeOptions): MergeSt
     WHERE EXISTS (SELECT 1 FROM contact_sources cs WHERE cs.contact_id = contacts.id)
       AND first_seen_at IS NOT (SELECT MIN(cs.first_seen_at) FROM contact_sources cs WHERE cs.contact_id = contacts.id)`).run(now);
 
+  // 6b. tags (D37) --------------------------------------------------------------------------------
+  // Like consents: rows of the merged sources and all derived rows are recomputed; a source whose
+  // directory is gone keeps its rows (D23). Source rules see every row of the address (D36).
+  const delTags = db.prepare('DELETE FROM contact_tags WHERE origin = ?');
+  for (const s of processed) delTags.run(s);
+  delTags.run('*');
+  const insTag = db.prepare('INSERT OR IGNORE INTO contact_tags (contact_id, tag, origin, rule) VALUES (?, ?, ?, ?)');
+  const fieldSeen = new Map<string, { source: string; field: string; origin: string; seen: boolean }>();
+  const unmapped = new Map<string, number>();
+  for (const email of emails) {
+    const id = contactId.get(email) as number;
+    for (const [source, rows] of byEmail.get(email) as Map<string, StagedRecord[]>) {
+      const rules = (bySource.get(source) as StagedSource).meta.tags;
+      if (!rules || rules.length === 0) continue;
+      const parsed = rows.map((r) => JSON.parse(r.raw_fields) as Record<string, unknown>);
+      for (const rule of rules) {
+        const key = `${source}|${rule.origin}`;
+        const entry = fieldSeen.get(key) ?? { source, field: rule.field, origin: rule.origin, seen: false };
+        if (!entry.seen) entry.seen = parsed.some((p) => rule.field in p);
+        fieldSeen.set(key, entry);
+      }
+      const res = evaluateSourceTags(rules, parsed, now);
+      for (const [tag, origin] of res.tags) insTag.run(id, tag, source, origin);
+      for (const [origin, n] of res.unmapped) unmapped.set(`${source}|${origin}`, (unmapped.get(`${source}|${origin}`) ?? 0) + n);
+    }
+  }
+  for (const f of [...fieldSeen.values()].sort((a, b) => cmp(`${a.source}|${a.origin}`, `${b.source}|${b.origin}`))) {
+    if (!f.seen) warn(`${f.source} ${f.origin}: column "${f.field}" is in no row of this source; the rule gives no tags`);
+  }
+  for (const [key, n] of [...unmapped].sort(([a], [b]) => cmp(a, b))) {
+    const [source, origin] = key.split('|');
+    warn(`${source} ${origin}: ${n} row(s) have a value that is not in map; they get no tag from this rule`);
+  }
+  const derivedRules = opts.overrides.tags ?? [];
+  if (derivedRules.length > 0) {
+    const have = new Map<number, Set<string>>();
+    for (const r of db.prepare(`SELECT ct.contact_id, ct.tag FROM contact_tags ct JOIN contacts c ON c.id = ct.contact_id
+      WHERE c.orphaned_at IS NULL`).all() as Array<{ contact_id: number; tag: string }>) {
+      const set = have.get(Number(r.contact_id)) ?? new Set<string>();
+      set.add(r.tag);
+      have.set(Number(r.contact_id), set);
+    }
+    const member = new Map<number, Array<{ source: string; kind: string }>>();
+    for (const r of db.prepare(`SELECT cs.contact_id, cs.source, s.kind FROM contact_sources cs JOIN sources s ON s.name = cs.source
+      JOIN contacts c ON c.id = cs.contact_id WHERE c.orphaned_at IS NULL ORDER BY cs.contact_id, cs.source`).all() as Array<{ contact_id: number; source: string; kind: string }>) {
+      const list = member.get(Number(r.contact_id)) ?? [];
+      list.push({ source: r.source, kind: r.kind });
+      member.set(Number(r.contact_id), list);
+    }
+    const produced = new Set<string>([...have.values()].flatMap((t) => [...t]));
+    for (const [cid, sources] of member) {
+      for (const [tag, origin] of evaluateDerivedTags(derivedRules, have.get(cid) ?? new Set(), sources)) {
+        insTag.run(cid, tag, '*', origin);
+        produced.add(tag);
+      }
+    }
+    const derivedNames = new Set(derivedRules.map((r) => r.tag));
+    const knownSources = new Set((db.prepare('SELECT name FROM sources').all() as Array<{ name: string }>).map((r) => r.name));
+    for (const r of derivedRules) {
+      for (const t of [...(r.any_tags ?? []), ...(r.all_tags ?? []), ...(r.none_tags ?? [])]) {
+        if (!produced.has(t) && !derivedNames.has(t)) warn(`${r.origin}: tag "${t}" is given to no contact in this run`);
+      }
+      for (const s of [...(r.any_sources ?? []), ...(r.all_sources ?? [])]) {
+        if (!knownSources.has(s)) warn(`${r.origin}: source "${s}" is not a known source`);
+      }
+    }
+  }
+
   // 7. rejected_rows, imports, suppressions -------------------------------------------------------
   const delRej = db.prepare('DELETE FROM rejected_rows WHERE source = ?');
   const insRej = db.prepare('INSERT INTO rejected_rows (run_id, source, file, row_number, raw_value, reason) VALUES (?, ?, ?, ?, ?, ?)');
@@ -638,6 +707,9 @@ function mergeInTransaction(staged: StagedSource[], opts: MergeOptions): MergeSt
     cross_source_dups: one('SELECT COUNT(*) AS n FROM (SELECT contact_id FROM contact_sources GROUP BY contact_id HAVING COUNT(DISTINCT source) >= 2)'),
     overlap,
     overrides_applied: { typo: typoApplied, suppressions: suppressionsInserted, consents: consentsApplied, exclude: excluded },
+    tags: (db.prepare(`SELECT ct.tag, COUNT(DISTINCT ct.contact_id) AS contacts FROM contact_tags ct JOIN contacts c ON c.id = ct.contact_id
+      WHERE c.orphaned_at IS NULL GROUP BY ct.tag`).all() as Array<{ tag: string; contacts: number }>)
+      .map((r) => ({ tag: r.tag, contacts: Number(r.contacts) })).sort((a, b) => cmp(a.tag, b.tag)),
     same_address_rows: {
       ...sameAddress,
       by_source: [...sameBySource].sort(([a], [b]) => cmp(a, b)).map(([source, v]) => ({ source, ...v })),

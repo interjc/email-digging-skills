@@ -21,7 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Vendor-neutral skills and specifications**: seven skills under `skills/` (symlinked from `.claude/skills` and `.agents/skills`), specifications under `docs/`, and bilingual documentation (`README.md`, `README.zh-CN.md`).
 
 - **Same address under several user ids** (D36): inside one source the latest user (newest file, then latest activity) is the representative, an empty name or locale is filled from older rows, and the other rows are stacked in `raw_fields._merged_rows` (differing values only, capped at 20). Consent still lets a denial in the newest file win. `clean-and-merge` and the run report count these addresses per source.
+- **Contact tags** (D37): `tags:` rules in `meta.md` (column tests and mapped `{value}` templates, applied to every row of an address) and derived rules in `overrides/tags.yaml` (tag and source combinations), stored in `contact_tags` / `v_contact_tags` (migration `0003_tags.sql`), with per-tag counts in `clean-and-merge` and the run report.
 - **`check-domains --auto-accept`**: standing rule that writes accept decisions for typo suggestions to curated popular providers into `overrides/typo-decisions.yaml` (other suggestions stay for human review).
+
+### Fixed
+
+- **Local export and query**. Provider dry runs reserve their SQLite audit entry before publishing the CSV and remove the CSV if the audit commit fails. `query --out` holds the workspace lock and publishes its CSV by rename. Read-only queries accept unquoted Unicode CTE names.
+- **Database and masked output**. Commands refuse database paths that resolve outside the workspace. Masked exports restore the previous output if publishing `shape.json` fails. Shape summaries use each source’s latest import batch and attribute retained representative fields to the file that supplied them.
 
 ### Known limitations
 
@@ -30,10 +36,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Concurrent `init-workspace` runs**: Running two `init-workspace` invocations simultaneously against the same repository can race when creating `.env` and `config.yaml` (initialization is intended as a one-time setup step).
 - **Manual stale-lock cleanup**: If a mutating command crashes and leaves `<workspace>/.lock` behind, subsequent mutating commands refuse to run and report the stale lock so a human can verify workspace integrity and remove `.lock` manually.
 - **Duplicate column names in `query`**: Custom SQL queries that return duplicate result column names are refused; provide distinct column aliases (`AS ...`).
-- **Phase 1 provider scope & deferred production hardening**: Live provider API pushes (`--apply`), suppression pulls, paid email-verification integration, and the localhost web UI (`apps/`) are not implemented yet. Before using `export` or `mask-data` outputs in production external workflows, several remaining hardening items are tracked for a follow-up release:
-  - Recording `export` audit entries in `sync_log` under the same transaction/lock boundary as the database read
-  - Validating database symlink targets in read-only `query` and `export` invocations against cross-workspace symlinked files
-  - Acquiring a workspace lock or consistent snapshot for `query --out`
-  - Publishing `mail-list-masked.sqlite` and `shape.json` together atomically in `mask-data`
-  - Attributing `shape.json` null rates, statuses, and flags strictly per source file rather than sharing representative contact rows across all contributing files
-  - Supporting non-ASCII (Unicode) CTE names in read-only `WITH ... SELECT` validation
+- **Phase 1 provider scope**. Live provider API pushes (`--apply`), suppression pulls, paid email verification, and the localhost web UI (`apps/`) are deferred.
+- **Shape summary coverage**. Per-file null rates cover retained representative contact rows. Per-file status and flag counts cover contacts recorded in only that source and file.

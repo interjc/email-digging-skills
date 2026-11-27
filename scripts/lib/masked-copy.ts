@@ -3,9 +3,9 @@ import path from 'node:path';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { migrate, openDb } from './db.ts';
 import { normalizeEmailCell } from './email/normalize.ts';
-import { writeFileInWorkspace } from './fsafe.ts';
 import { hmacLocalPart } from './mask.ts';
 import type { WorkspaceLayout } from './paths.ts';
+import { fileRanks } from './priority.ts';
 import { requireOutputDir } from './query.ts';
 import { makeConsentMatcher } from './read/consent.ts';
 import { sanitizeText } from './sanitize.ts';
@@ -18,6 +18,7 @@ const COLUMNS = {
   contacts: 'id email email_domain name locale email_status suggested_email flags first_seen_at orphaned_at created_at updated_at',
   contact_sources: 'contact_id source raw_email first_seen_at last_seen_at occurrences files raw_fields',
   consents: 'contact_id source status evidence recorded_at',
+  contact_tags: 'contact_id tag origin rule',
   suppressions: 'id email reason source note created_at',
   runs: 'id command started_at finished_at status report_path',
   rejected_rows: 'id run_id source file row_number raw_value reason',
@@ -100,6 +101,10 @@ function maskedCopyRow(
         })));
       }
       break;
+    case 'contact_tags':
+      // D37: tag names come from human-written rules, never from cell values.
+      fields('contact_id', 'tag', 'origin', 'rule');
+      break;
     case 'suppressions':
       fields('id', 'reason', 'source', 'created_at');
       result.email = pseudonym(String(row.email));
@@ -126,6 +131,7 @@ function maskedCopyRow(
 
 interface Bucket {
   represented_contacts: number;
+  field_contacts: number;
   non_null: Map<string, number>;
   statuses: Map<string, number>;
   flags: Map<string, number>;
@@ -133,7 +139,7 @@ interface Bucket {
 }
 
 function bucket(): Bucket {
-  return { represented_contacts: 0, non_null: new Map(), statuses: new Map(), flags: new Map(), reject_reasons: new Map() };
+  return { represented_contacts: 0, field_contacts: 0, non_null: new Map(), statuses: new Map(), flags: new Map(), reject_reasons: new Map() };
 }
 
 function group<T>(map: Map<string, T>, key: string, create: () => T): T {
@@ -148,10 +154,13 @@ function increment(map: Map<string, number>, key: string, count = 1): void {
   map.set(key, (map.get(key) ?? 0) + count);
 }
 
-function addContact(bin: Bucket, fields: Record<string, unknown>, status: string, flags: Set<string>): void {
-  bin.represented_contacts++;
+function addClassification(bin: Bucket, status: string, flags: Set<string>): void {
   increment(bin.statuses, status);
   for (const flag of flags) increment(bin.flags, flag);
+}
+
+function addFields(bin: Bucket, fields: Record<string, unknown>): void {
+  bin.field_contacts++;
   for (const [field, value] of Object.entries(fields)) increment(bin.non_null, field, value === null ? 0 : 1);
 }
 
@@ -167,45 +176,87 @@ function namedCounts(map: Map<string, number>, convert = (count: number) => coun
 }
 
 function describe(bin: Bucket) {
-  const null_rates = namedCounts(bin.non_null, (n) => (bin.represented_contacts - n) / bin.represented_contacts);
+  const null_rates = namedCounts(bin.non_null, (n) => (bin.field_contacts - n) / bin.field_contacts);
   return {
-    represented_contacts: bin.represented_contacts,
+    represented_contacts: bin.represented_contacts, field_contacts: bin.field_contacts,
     columns: Object.keys(null_rates), null_rates,
     statuses: namedCounts(bin.statuses), flags: namedCounts(bin.flags), reject_reasons: namedCounts(bin.reject_reasons),
   };
 }
 
-/** Rows read and encodings come from the latest import; field shape comes from representative contacts. */
+/** Each source's latest batch is its current file list, including empty files and D23 retained sources. */
 export function buildShape(db: DatabaseSync) {
-  const sources = new Map<string, Bucket & { files: Map<string, Bucket & { rows_read: number | null; encoding: string | null }> }>();
+  type FileBucket = Bucket & { runId: string | null; rows_read: number | null; encoding: string | null };
+  const sources = new Map<string, Bucket & { files: Map<string, FileBucket> }>();
   const source = (key: SQLOutputValue | undefined) => group(sources, String(key), () => ({ ...bucket(), files: new Map() }));
   const file = (sourceKey: SQLOutputValue | undefined, name: string) =>
-    group(source(sourceKey).files, name, () => ({ ...bucket(), rows_read: null, encoding: null }));
+    group(source(sourceKey).files, name, () => ({ ...bucket(), runId: null, rows_read: null, encoding: null }));
   for (const row of db.prepare('SELECT name FROM sources ORDER BY name').iterate()) source(row.name);
-  for (const row of db.prepare('SELECT source, file, rows_read, encoding FROM imports ORDER BY id').iterate()) {
+  for (const row of db.prepare(`
+    WITH latest_batches AS (
+      SELECT source, max(id) AS id FROM imports GROUP BY source
+    ), current_files AS (
+      SELECT max(i.id) AS id
+      FROM latest_batches b JOIN imports latest ON latest.id = b.id
+      JOIN imports i ON i.source = latest.source AND i.run_id = latest.run_id
+      GROUP BY i.source, i.file
+    )
+    SELECT i.source, i.file, i.run_id, i.rows_read, i.encoding
+    FROM current_files f JOIN imports i USING (id) ORDER BY i.id`).iterate()) {
     const bin = file(row.source, String(row.file));
+    bin.runId = String(row.run_id);
     bin.rows_read = Number(row.rows_read);
     bin.encoding = sanitizeText(String(row.encoding));
   }
+  // The merge records imports in meta.files order, the tie-breaker for fileRanks.
+  const ranks = new Map([...sources].map(([name, bin]) => [name, fileRanks([...bin.files.keys()])]));
   for (const row of db.prepare(`
-    SELECT cs.source, cs.files, cs.raw_fields, c.email_status, c.flags
+    SELECT cs.source, cs.files, cs.raw_fields, c.email_status, c.flags,
+      NOT EXISTS (SELECT 1 FROM contact_sources other WHERE other.contact_id = cs.contact_id AND other.source <> cs.source) AS only_source
     FROM contact_sources cs JOIN contacts c ON c.id = cs.contact_id ORDER BY cs.source, cs.contact_id`).iterate()) {
     const fields = jsonObject(row.raw_fields);
     delete fields[MERGED_ROWS_KEY];
     delete fields[MERGED_ROWS_OMITTED_KEY];
     const flags = new Set(jsonStrings(row.flags));
     const status = String(row.email_status);
-    addContact(source(row.source), fields, status, flags);
-    for (const name of new Set(jsonStrings(row.files))) addContact(file(row.source, name), fields, status, flags);
+    const bin = source(row.source);
+    bin.represented_contacts++;
+    addFields(bin, fields);
+    addClassification(bin, status, flags);
+
+    const names = [...new Set(jsonStrings(row.files))];
+    const fileRank = ranks.get(String(row.source));
+    let representative: FileBucket | undefined;
+    let newest = -1;
+    for (const name of names) {
+      const entry = fileRank?.size ? bin.files.get(name) : file(row.source, name);
+      if (!entry) continue;
+      entry.represented_contacts++;
+      const rank = fileRank?.get(name) ?? -1;
+      if (names.length === 1 || rank > newest) {
+        representative = entry;
+        newest = rank;
+      }
+    }
+    // Assign fields when the contact has one file or the full file order is available.
+    if (representative && (names.length === 1 || names.every((name) => fileRank?.has(name)))) {
+      addFields(representative, fields);
+      // The merged contact status/flags can combine values from several sources or files.
+      if (names.length === 1 && row.only_source === 1) addClassification(representative, status, flags);
+    }
   }
   for (const row of db.prepare(`
-    SELECT source, file, reason, count(*) AS count FROM rejected_rows
-    GROUP BY source, file, reason ORDER BY source, file, reason`).iterate()) {
-    increment(source(row.source).reject_reasons, String(row.reason), Number(row.count));
-    increment(file(row.source, String(row.file)).reject_reasons, String(row.reason), Number(row.count));
+    SELECT source, file, run_id, reason, count(*) AS count FROM rejected_rows
+    GROUP BY source, file, run_id, reason`).iterate()) {
+    const bin = sources.get(String(row.source));
+    const entry = bin?.files.get(String(row.file));
+    if (bin && entry && entry.runId === row.run_id) {
+      increment(bin.reject_reasons, String(row.reason), Number(row.count));
+      increment(entry.reject_reasons, String(row.reason), Number(row.count));
+    }
   }
   return {
-    note: 'File row counts and encodings use the latest recorded import. Statuses, flags and null rates use representative contact rows, attributed to every contributing file; they do not describe every original row.',
+    note: 'Each source uses its latest imported file batch. File null rates use only representatives from that file (field_contacts). File statuses and flags count contacts whose recorded membership is limited to that source and file.',
     sources: Array.from(sources, ([name, bin]) => {
       const files = Array.from(bin.files, ([name, entry]) => ({
         file: sanitizeText(name), encoding: entry.encoding, rows_read: entry.rows_read, ...describe(entry),
@@ -231,6 +282,7 @@ export function writeMaskedCopy(
   const dir = requireOutputDir(layout.workspace, layout.masked);
   const temp = fs.mkdtempSync(path.join(dir, '.mask-'));
   const dbTemp = path.join(temp, 'copy.sqlite');
+  let keepTemp = false;
   let shape: ReturnType<typeof buildShape> | undefined;
   const rows: Record<string, number> = {};
   try {
@@ -283,11 +335,35 @@ export function writeMaskedCopy(
     } finally {
       source.close();
     }
-    const writeOpts = { workspace: layout.workspace };
-    const masked_db = writeFileInWorkspace(dir, 'mail-list-masked.sqlite', fs.readFileSync(dbTemp), writeOpts);
-    const shape_file = shape ? writeFileInWorkspace(dir, 'shape.json', `${JSON.stringify(shape, null, 2)}\n`, writeOpts) : null;
-    return { masked_db, shape_file, keep_domain: opts.keepDomain, rows };
+    const masked_db = path.join(dir, 'mail-list-masked.sqlite');
+    const shapePath = path.join(dir, 'shape.json');
+    const shapeTemp = path.join(temp, 'shape.json');
+    if (shape) fs.writeFileSync(shapeTemp, `${JSON.stringify(shape, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+
+    // Keep the old inode until the second publication succeeds. Preserve an existing symlink
+    // itself so rollback can restore it without touching its target.
+    const previous = path.join(temp, 'previous.sqlite');
+    const oldDb = fs.lstatSync(masked_db, { throwIfNoEntry: false });
+    if (oldDb?.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(masked_db), previous);
+    else if (oldDb) fs.linkSync(masked_db, previous);
+    fs.renameSync(dbTemp, masked_db);
+    try {
+      if (shape) fs.renameSync(shapeTemp, shapePath);
+      else fs.rmSync(shapePath, { force: true });
+    } catch (err) {
+      try {
+        if (oldDb) fs.renameSync(previous, masked_db);
+        else fs.unlinkSync(masked_db);
+      } catch (restoreError) {
+        keepTemp = oldDb !== undefined;
+        const recovery = keepTemp ? ` The previous database is saved at ${previous}.` : '';
+        throw new Error(`Could not restore the masked output after publication failed.${recovery}`,
+          { cause: new AggregateError([err, restoreError]) });
+      }
+      throw err;
+    }
+    return { masked_db, shape_file: shape ? shapePath : null, keep_domain: opts.keepDomain, rows };
   } finally {
-    fs.rmSync(temp, { recursive: true, force: true });
+    if (!keepTemp) fs.rmSync(temp, { recursive: true, force: true });
   }
 }

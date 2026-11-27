@@ -1,10 +1,11 @@
-// Human decisions in <workspace>/overrides/*.yaml (D14). Read on every run; a missing file = [].
+// Human decisions in <workspace>/overrides/*.yaml (D14; tags.yaml holds derived tag rules, D37). Read on every run; a missing file = [].
 // Emails are only lowercased and trimmed here; full normalization happens during staging.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ConsentStatus, Overrides, SuppressionReason } from './types.ts';
 import { parseYamlSafe, sanitizeError } from './sanitize.ts';
+import { parseDerivedTagRules } from './tags.ts';
 
 const SUPPRESSION_REASONS: readonly SuppressionReason[] = ['unsubscribed', 'bounced', 'complained', 'manual'];
 const CONSENT_STATUSES: readonly ConsentStatus[] = ['granted', 'denied', 'unknown'];
@@ -121,5 +122,12 @@ function loadOverridesUnsafe(dir: string): Overrides {
     return withNote(base, str(e, 'note', exFile, i, false));
   });
 
-  return { typo, suppressions, consents, exclude };
+  // D37: derived tag rules. Not an email list; the entries are rules a human wrote.
+  const tagErrors: string[] = [];
+  const tags = parseDerivedTagRules(readList(path.join(dir, 'tags.yaml')), tagErrors);
+  if (tagErrors.length > 0) throw new Error(tagErrors.slice(0, 5).join('; '));
+
+  const result: Overrides = { typo, suppressions, consents, exclude };
+  if (tags.length > 0) result.tags = tags;
+  return result;
 }

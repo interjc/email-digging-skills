@@ -30,11 +30,12 @@ node scripts/export.ts --provider listmonk [--list strict|not_blocked] [--worksp
 
 Phase 1 note: **`--apply` is not available in Phase 1**. Passing `--apply` refuses immediately with exit code `2` (`applying to a provider is not available in phase 1; it will require explicit human confirmation`).
 
-Exit codes: `0` dry-run export written; `1` missing/unknown `--provider` or invalid `--list`; `2` workspace precondition failed, `.lock` held, or `--apply` passed.
+Exit code `0` means the preview and audit entry were written. Code `1` covers invalid arguments or a preview failure, including SQLite contention. Code `2` covers workspace preconditions (including a database outside the workspace), a held `.lock`, or `--apply`.
 
 ## Reading the output
 
 - Prints `<provider> <list> dry run: <N> to add, 0 to update, 0 to remove.`, the CSV path under `output/exports/`, and adapter notes (computing updates and removals requires live API comparison in a future phase).
+- The command reserves an audit row in `sync_log` before publishing the CSV. It removes the CSV if the audit commit fails.
 - When `--list not_blocked` is passed, `stderr` warns that contacts without positive consent and unresolved typo suspects may be included.
 
 ## Human decisions and where they live

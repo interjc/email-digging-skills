@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { openDb } from './db.ts';
 import {
   assertPathSafe, checkWorkspaceSafety, cloudSyncWarning, layoutDirs, repoRoot, requireWorkspace, resolveWorkspace, workspaceLayout,
 } from './paths.ts';
@@ -352,6 +353,31 @@ test('guard 1c: an external workspace whose database/ is a symlink into the chec
     () => requireWorkspace({ repoRoot: root, workspace: outside, env: {} }),
     (err: unknown) => err instanceof PreconditionError && /not git-ignored|tracked by git/.test(err.message),
   );
+});
+
+test('R5-3: refuse a database file or directory linked to another workspace outside Git', (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'database-alias-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const target = workspaceLayout(path.join(temp, 'target'));
+  initLayout(target.workspace);
+  for (const aliasType of ['file', 'directory']) {
+    const alias = workspaceLayout(path.join(temp, aliasType));
+    initLayout(alias.workspace);
+    if (aliasType === 'file') {
+      fs.unlinkSync(alias.dbPath);
+      fs.symlinkSync(target.dbPath, alias.dbPath);
+    } else {
+      fs.rmSync(alias.database, { recursive: true });
+      fs.symlinkSync(target.database, alias.database, 'dir');
+    }
+    assert.throws(() => requireWorkspace({ workspace: alias.workspace }),
+      (err: unknown) => err instanceof PreconditionError && /database.*outside the workspace/i.test(err.message));
+    assert.match(checkWorkspaceSafety(alias.workspace).problems.join(' '), /database.*outside the workspace/i);
+    for (const readonly of [false, true]) {
+      assert.throws(() => openDb(alias.dbPath, { readonly }),
+        (err: unknown) => err instanceof PreconditionError && /database.*outside the workspace/i.test(err.message));
+    }
+  }
 });
 
 test('guard 1c: an external workspace whose database file is a symlink to a tracked file in the checkout is refused', () => {

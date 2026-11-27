@@ -1,4 +1,5 @@
 // Phase 1: generate a local provider preview; never write to a provider or send mail.
+import fs from 'node:fs';
 import { loadProvider } from '../providers/index.ts';
 import { parseCliArgs, printWarnings, runCli } from './lib/cli.ts';
 import { openDb } from './lib/db.ts';
@@ -31,11 +32,13 @@ export async function main(argv: string[] = process.argv.slice(2), root: string 
     const fileEnv = loadEnv(root);
     const env = Object.fromEntries(provider.envKeys.map((key) => [key, Object.hasOwn(fileEnv, key) ? fileEnv[key] : undefined]));
     const db = openDb(layout.dbPath);
+    let published: string | null = null;
     try {
-      const insert = db.prepare(`
+      db.exec('BEGIN IMMEDIATE');
+      const { lastInsertRowid: auditId } = db.prepare(`
         INSERT INTO sync_log (provider, direction, dry_run, started_at, finished_at, counts, status)
-        VALUES (?, 'push', 1, ?, ?, ?, ?)`);
-      const started = new Date().toISOString();
+        VALUES (?, 'push', 1, ?, NULL, '{}', 'running')`).run(provider.name, new Date().toISOString());
+      const finish = db.prepare('UPDATE sync_log SET finished_at = ?, counts = ?, status = ? WHERE id = ?');
       let result: PushPlan;
       try {
         result = await provider.pushContacts({
@@ -43,13 +46,20 @@ export async function main(argv: string[] = process.argv.slice(2), root: string 
           log: (line) => printText(line, process.stderr),
         }, { list });
       } catch (err) {
-        insert.run(provider.name, started, new Date().toISOString(), '{}', 'failed');
+        finish.run(new Date().toISOString(), '{}', 'failed', auditId);
+        db.exec('COMMIT');
         throw err;
       }
+      published = result.export_file;
       const { to_add, to_update, to_remove } = result;
-      insert.run(provider.name, started, new Date().toISOString(), JSON.stringify({ to_add, to_update, to_remove }), 'ok');
+      finish.run(new Date().toISOString(), JSON.stringify({ to_add, to_update, to_remove }), 'ok', auditId);
+      db.exec('COMMIT');
       return result;
+    } catch (err) {
+      if (published !== null) fs.rmSync(published, { force: true });
+      throw err;
     } finally {
+      // SQLite rolls back any uncommitted audit row when the connection closes.
       db.close();
     }
   });

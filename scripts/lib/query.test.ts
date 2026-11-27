@@ -1,11 +1,38 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { migrate, openDb } from './db.ts';
-import { executeQuery, prepareReadOnly, presetQuery } from './query.ts';
+import { executeQuery, prepareReadOnly, presetQuery, writeCsv } from './query.ts';
 import type { ProviderList } from './types.ts';
 
 const migrations = path.resolve(import.meta.dirname, '../../schema/migrations');
+
+test('R5-4: CSV stays at a temporary path until the last row is written', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'query-csv-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = writeCsv(dir, 'query', ['value'], (emit) => {
+    emit([42]);
+    const entries = fs.readdirSync(dir);
+    assert.equal(entries.length, 1);
+    assert.match(entries[0]!, /^\.query-.*\.tmp$/);
+  });
+  assert.deepEqual(fs.readdirSync(dir), [path.basename(file)]);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'value\r\n42\r\n');
+});
+
+test('R5-7: unquoted Unicode CTE identifiers work and write or chained statements are refused', () => {
+  const db = openDb(':memory:');
+  try {
+    db.exec('CREATE TABLE contacts (id INTEGER)');
+    assert.equal(prepareReadOnly(db, 'WITH 集計٢$_日(数) AS (VALUES(42)), _Μ AS (SELECT 数 FROM 集計٢$_日) SELECT 数 FROM _Μ').get()?.数, 42);
+    assert.throws(() => prepareReadOnly(db, 'WITH 集計 AS (SELECT 1) DELETE FROM contacts'), /query is read-only/);
+    assert.throws(() => prepareReadOnly(db, 'WITH 集計 AS (SELECT 1) SELECT * FROM 集計; SELECT 2'), /query is read-only/);
+  } finally {
+    db.close();
+  }
+});
 
 test('one read-only statement, respecting SQLite quotes, comments and CTE boundaries', () => {
   const db = openDb(':memory:');
