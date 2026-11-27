@@ -335,7 +335,8 @@ export interface Provider {
   name: string;
   /** Env keys this provider needs (documented in .env.example). */
   envKeys: string[];
-  pushContacts(ctx: ProviderContext, opts: { list: ProviderList }): Promise<PushPlan>;
+  /** D37: `tags`, when given, keeps only contacts that have at least one of them (`export --tag`, repeatable). */
+  pushContacts(ctx: ProviderContext, opts: { list: ProviderList; tags?: string[] }): Promise<PushPlan>;
   pullSuppressions(ctx: ProviderContext): Promise<PullResult>;
 }
 
