@@ -79,6 +79,14 @@ From the database, at plan and again at run:
 preheader, sender, reply-to, reason, html and text. `plan id` = first 16 hex of SHA-256 over campaign id,
 both hashes and the batch sizes.
 
+## Approval classes
+
+| Class | Calls | Gate |
+|---|---|---|
+| Read | account, senders, domain, attributes, list and campaign lookups, campaign status and statistics, process polling, blocked contacts, contacts modified since, **report exports** (`exportRecipients` creates a provider-side report job; it sends nothing and changes no contact, list or campaign) | none (`plan`, `status`, `pull`) |
+| Write, no mail | create list, import contacts, create campaign, delete list | inside `send test`, `send run` (confirmed) and `send cleanup --confirm` |
+| Send | `sendNow` | only inside a confirmed `send test` or `send run`; never retried |
+
 ## Commands (`scripts/send.ts`, skill `send-campaign`)
 
 | Command | Effect |
@@ -113,6 +121,11 @@ after every step the adapter reports through `save`, before the next one.
 - After the import, the adapter polls the process and proceeds only when the list holds at most the
   planned count; fewer is fine (the difference is marked `skipped` by core after `results`), more is
   `failed`.
+- A lost import answer (the request may have reached the provider, but no process id was saved) is
+  resolved by importing the same recipients into the same delivery list again and polling the new
+  process: list membership is a set, the import sends nothing, so repeating it is harmless. The adapter
+  saves `provider_state.import_started_at` before the import request, so a resume knows an import may be
+  in flight.
 - The send request is never retried automatically. From `send_requested` the adapter only reads the
   campaign status: still a draft → `needs_human`; anything else → `submitted`.
 - Per-recipient outcomes come later through `results` (`send status`).
