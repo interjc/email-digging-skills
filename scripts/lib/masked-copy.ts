@@ -26,7 +26,7 @@ const COLUMNS = {
   sync_log: 'id provider direction dry_run started_at finished_at counts status',
   campaigns: 'id provider list status halt_reason created_at updated_at',
   campaign_plans: 'id campaign_id content_hash audience_hash audience_count batches plan_file created_at',
-  campaign_tests: 'id campaign_id content_hash state provider_state provider_ref recipients note created_at updated_at',
+  campaign_tests: 'id campaign_id content_hash state provider_state provider_ref recipients note reconciled_at created_at updated_at',
   campaign_batches: 'campaign_id batch_no plan_id content_hash planned_count accepted_count state provider_state provider_ref note requested_at reconciled_at created_at updated_at',
   campaign_recipients: 'campaign_id email contact_id batch_no status note updated_at',
 };
@@ -140,7 +140,7 @@ function maskedCopyRow(
       result.plan_file = sanitizeText(String(row.plan_file));
       break;
     case 'campaign_tests':
-      fields('id', 'campaign_id', 'content_hash', 'state', 'provider_ref', 'recipients', 'created_at', 'updated_at');
+      fields('id', 'campaign_id', 'content_hash', 'state', 'provider_ref', 'recipients', 'reconciled_at', 'created_at', 'updated_at');
       result.provider_state = '{}';
       result.note = row.note === null ? null : '';
       break;
