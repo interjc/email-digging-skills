@@ -275,6 +275,27 @@ function mergedRawFields(rows: StagedRecord[], onReservedKey: () => void): strin
   return JSON.stringify({ ...base, [MERGED_ROWS_KEY]: merged, ...(omitted > 0 ? { [MERGED_ROWS_OMITTED_KEY]: omitted } : {}) });
 }
 
+/**
+ * D38: rows of one address in one source, counting a row that repeats an earlier one once (same value in
+ * every column both rows have, as with a twin export of the same records). Exact repeats are found by
+ * signature; the column-subset comparison runs only while few distinct rows remain.
+ */
+function distinctRowCount(rows: StagedRecord[]): number {
+  const signatures = new Set<string>();
+  const kept: Array<Record<string, unknown>> = [];
+  for (const r of rows) {
+    const f = JSON.parse(r.raw_fields) as Record<string, unknown>;
+    const sig = JSON.stringify(Object.keys(f).sort().map((k) => [k, f[k]]));
+    if (signatures.has(sig)) continue;
+    signatures.add(sig);
+    if (kept.length <= DISTINCT_SUBSET_LIMIT &&
+        kept.some((k) => Object.keys(f).every((key) => !(key in k) || JSON.stringify(k[key]) === JSON.stringify(f[key])))) continue;
+    kept.push(f);
+  }
+  return kept.length;
+}
+const DISTINCT_SUBSET_LIMIT = 50;
+
 function minStr(values: Array<string | null>): string | null {
   let out: string | null = null;
   for (const v of values) if (v !== null && (out === null || v < out)) out = v;
@@ -481,7 +502,10 @@ function mergeInTransaction(staged: StagedSource[], opts: MergeOptions): MergeSt
         reservedWarned.add(source);
         warn(`source "${source}" has a column named ${MERGED_ROWS_KEY}; rows of one address are not stacked for this source (D36)`);
       });
-      if (rows.length > 1) {
+      // D38: a row that repeats an earlier row of the address (same value in every column both have, as
+      // with a twin export of the same records) is one occurrence, not a second user.
+      const distinct = distinctRowCount(rows);
+      if (distinct > 1) {
         const parsed = rawFields === rep.raw_fields ? null : JSON.parse(rawFields) as Record<string, unknown>;
         const bin = sameBySource.get(source) ?? { groups: 0, stacked: 0 };
         sameBySource.set(source, bin);
@@ -489,7 +513,7 @@ function mergeInTransaction(staged: StagedSource[], opts: MergeOptions): MergeSt
         bin.groups++;
         if (parsed) { sameAddress.stacked++; bin.stacked++; }
         if (parsed && MERGED_ROWS_OMITTED_KEY in parsed) sameAddress.capped++;
-        sameAddress.max_rows = Math.max(sameAddress.max_rows, rows.length);
+        sameAddress.max_rows = Math.max(sameAddress.max_rows, distinct);
       }
       const files = [...new Set(rows.map((r) => r.file))].sort(cmp);
       insCs.run(

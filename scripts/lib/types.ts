@@ -119,6 +119,11 @@ export interface SourceMeta {
   exported_at: string | null;    // YYYY-MM-DD
   /** D37: tag rules evaluated on every row of this source (meta.md `tags:`). Missing = no source tags. */
   tags?: SourceTagRule[];
+  /**
+   * D38: a human acknowledges that up to `missing` addresses found only in unlisted files or subdirectories
+   * are not wanted (for example a page export that repeats the rows plus a few third-party addresses).
+   */
+  coverage_ack?: { missing: number; note: string };
   /** Absolute path of the source directory (filled by the loader, not written in meta.md). */
   dir: string;
 }
@@ -260,6 +265,20 @@ export interface SourceStageResult {
   rejected_rows: number;
   unique_emails: number;
   dir: string;                   // absolute staging directory
+  /** D38: coverage check of files staging does not read. Missing when the source has none. */
+  coverage?: CoverageResult;
+}
+
+/** D38: addresses in unlisted files and subdirectories of a source. Counts only, never names or values. */
+export interface CoverageResult {
+  files_scanned: number;
+  /** Files the scanner cannot read (images, unknown binaries), by lowercase extension. */
+  files_unscanned: Array<{ ext: string; count: number }>;
+  addresses_found: number;       // distinct normalized addresses
+  /** Found, but not among the source's staged addresses, rejected values or exclude overrides. */
+  addresses_missing: number;
+  /** meta.md coverage_ack covers addresses_missing. */
+  acknowledged: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -340,6 +359,107 @@ export interface Provider {
   /** D37: `tags`, when given, keeps only contacts that have at least one of them (`export --tag`, repeatable). */
   pushContacts(ctx: ProviderContext, opts: { list: ProviderList; tags?: string[] }): Promise<PushPlan>;
   pullSuppressions(ctx: ProviderContext): Promise<PullResult>;
+}
+
+// ---------------------------------------------------------------------------
+// Sending (D39): a sibling of Provider, exported as `sender` from providers/<name>/index.ts.
+// Core (scripts/send.ts, scripts/lib/send/) owns the audience, gates, hashes, batches, thresholds and
+// records; the adapter only talks to the provider. Every adapter call is an external read or write and
+// runs only after a human confirmed the command (AGENTS.md data rule 4), except `preflight`, `status`,
+// `results` and `pullSuppressions`, which only read.
+// ---------------------------------------------------------------------------
+
+export interface SenderContext {
+  workspace: string;
+  env: Record<string, string | undefined>;    // the sender's own keys from .env only
+  config: Record<string, unknown>;            // config.yaml `providers.<name>` section
+  fetch: typeof fetch;                        // injected; tests pass a mock, never the network
+  now: () => Date;
+  log: (line: string) => void;                // masked output only
+}
+
+export interface SenderAddress { email: string; name: string }
+
+export interface DeliveryContent {
+  subject: string;
+  preheader: string | null;
+  html: string;                               // core placeholders: {{name}}, {{name|fallback}}, {{reason}} (already rendered)
+  text: string | null;
+  from: SenderAddress;
+  reply_to: string | null;
+  /** The content uses {{name}}: the adapter pushes the name attribute and maps the placeholder. */
+  uses_name: boolean;
+  scheduled_at: string | null;                // ISO; quiet hours (config) only ever delay
+}
+
+export interface DeliveryRecipient { email: string; name: string | null }
+
+export interface Delivery {
+  campaign_id: string;
+  kind: 'test' | 'batch';
+  batch_no: number;                           // 0 for a test
+  /** Deterministic provider-side name, so an ambiguous create is looked up, never repeated. */
+  name: string;
+  recipients: DeliveryRecipient[];
+  content: DeliveryContent;
+}
+
+export type DeliveryState =
+  | 'pending' | 'list_created' | 'import_submitted' | 'import_verified' | 'campaign_created'
+  | 'send_requested' | 'submitted' | 'needs_human' | 'failed';
+
+export interface DeliveryJournal {
+  state: DeliveryState;
+  provider_state: Record<string, unknown>;    // opaque to core (list id, process id, campaign id …)
+  provider_ref: string | null;                // the provider's campaign id, once known
+  accepted_count: number | null;              // recipients the provider holds for this delivery
+  note: string | null;                        // masked; why a human is needed, or the error code
+}
+
+export interface SenderPreflight {
+  problems: string[];                         // any entry blocks `send test` and `send run`
+  warnings: string[];
+  daily_cap: number | null;
+  credits_left: number | null;
+  sender_verified: boolean | null;
+  domain_authenticated: boolean | null;       // provider-side DKIM / domain status
+}
+
+export interface DeliveryStatus {
+  provider_status: string;                    // provider wording, masked
+  sent: number | null;
+  delivered: number | null;
+  hard_bounces: number | null;
+  soft_bounces: number | null;
+  unsubscribes: number | null;
+  complaints: number | null;
+}
+
+export type RecipientOutcome = 'hard_bounced' | 'soft_bounced' | 'unsubscribed' | 'complained';
+
+export interface ProviderSuppression {
+  email: string;                              // as the provider holds it; core normalizes
+  reason: SuppressionReason;
+  note: string;                               // provider reason code, never personal data
+}
+
+export interface Sender {
+  name: string;
+  envKeys: string[];
+  /** Read-only checks: account, cap, credits, sender and domain status. */
+  preflight(ctx: SenderContext, content: DeliveryContent): Promise<SenderPreflight>;
+  /**
+   * Advances one delivery from `journal` until it is `submitted`, `needs_human` or `failed`. Calls `save`
+   * after every external step; core writes it to the database before the next step runs. Never repeats a
+   * send request: from `send_requested` it only reads the provider's status.
+   */
+  submit(ctx: SenderContext, delivery: Delivery, journal: DeliveryJournal,
+    save: (next: DeliveryJournal) => void): Promise<DeliveryJournal>;
+  status(ctx: SenderContext, journal: DeliveryJournal): Promise<DeliveryStatus>;
+  /** Per-recipient outcomes known so far (bounces, unsubscribes, complaints). */
+  results(ctx: SenderContext, journal: DeliveryJournal): Promise<Array<{ email: string; outcome: RecipientOutcome }>>;
+  /** Account-wide blocks since `since` (ISO, null = all). */
+  pullSuppressions(ctx: SenderContext, since: string | null): Promise<ProviderSuppression[]>;
 }
 
 // ---------------------------------------------------------------------------

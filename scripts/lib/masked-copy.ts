@@ -24,6 +24,11 @@ const COLUMNS = {
   rejected_rows: 'id run_id source file row_number raw_value reason',
   imports: 'id run_id source file sha256 encoding rows_read imported_at',
   sync_log: 'id provider direction dry_run started_at finished_at counts status',
+  campaigns: 'id provider list status halt_reason created_at updated_at',
+  campaign_plans: 'id campaign_id content_hash audience_hash audience_count batches plan_file created_at',
+  campaign_tests: 'id campaign_id content_hash state provider_state provider_ref recipients note created_at updated_at',
+  campaign_batches: 'campaign_id batch_no plan_id content_hash planned_count accepted_count state provider_state provider_ref note requested_at reconciled_at created_at updated_at',
+  campaign_recipients: 'campaign_id email contact_id batch_no status note updated_at',
 };
 type Table = keyof typeof COLUMNS;
 type Row = Record<string, SQLOutputValue>;
@@ -124,6 +129,31 @@ function maskedCopyRow(
       fields('id', 'provider', 'direction', 'dry_run', 'started_at', 'finished_at', 'status');
       result.counts = JSON.stringify(Object.fromEntries(Object.entries(jsonObject(row.counts))
         .map(([key, value]) => [sanitizeText(key), typeof value === 'number' ? value : ''])));
+      break;
+    // D39: ids, states, counts, hashes and times are safe; notes and provider state are redacted.
+    case 'campaigns':
+      fields('id', 'provider', 'list', 'status', 'created_at', 'updated_at');
+      result.halt_reason = row.halt_reason === null ? null : '';
+      break;
+    case 'campaign_plans':
+      fields('id', 'campaign_id', 'content_hash', 'audience_hash', 'audience_count', 'batches', 'created_at');
+      result.plan_file = sanitizeText(String(row.plan_file));
+      break;
+    case 'campaign_tests':
+      fields('id', 'campaign_id', 'content_hash', 'state', 'provider_ref', 'recipients', 'created_at', 'updated_at');
+      result.provider_state = '{}';
+      result.note = row.note === null ? null : '';
+      break;
+    case 'campaign_batches':
+      fields('campaign_id', 'batch_no', 'plan_id', 'content_hash', 'planned_count', 'accepted_count', 'state', 'provider_ref',
+        'requested_at', 'reconciled_at', 'created_at', 'updated_at');
+      result.provider_state = '{}';
+      result.note = row.note === null ? null : '';
+      break;
+    case 'campaign_recipients':
+      fields('campaign_id', 'contact_id', 'batch_no', 'status', 'updated_at');
+      result.email = pseudonym(String(row.email));
+      result.note = row.note === null ? null : '';
       break;
   }
   return result;

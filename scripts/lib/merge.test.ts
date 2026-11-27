@@ -482,8 +482,8 @@ test('D36: same address under two user ids in one source: the latest row wins, e
     ].join('\n') + '\n',
   }, '  email: Email\n  name: Name\n  locale: Lang\n  created_at: Created\n  last_seen_at: Last Used\n  consent: Newsletter\n');
   const { stats } = await run(w);
-  // dup, same, active, meta have two rows each; same is identical, so it is not stacked.
-  assert.deepEqual(stats.same_address_rows, { groups: 4, stacked: 3, capped: 0, max_rows: 2, by_source: [{ source: 'users-d36', groups: 4, stacked: 3 }] });
+  // dup, same, active, meta have two rows each; same is identical, so it is neither stacked nor counted (D38).
+  assert.deepEqual(stats.same_address_rows, { groups: 3, stacked: 3, capped: 0, max_rows: 2, by_source: [{ source: 'users-d36', groups: 3, stacked: 3 }] });
 
   const dup = d36Source(w, 'dup@example.org');
   assert.equal(dup.occurrences, 2);
@@ -619,4 +619,19 @@ test('D37: tags from meta.md rules over every row of an address, derived tags fr
   await run(w);
   assert.deepEqual(tagsOf('b@example.org'), ['anyone@*', 'paid@users-d36', 'plan:free@users-d36']);
   w.db.close();
+});
+
+test('D38: a twin export of the same records (one with a column fewer) is read without counting a second user', async () => {
+  // Listed first = older: the fuller file stays the representative.
+  const w = d36Workspace({
+    'form.csv': 'Email,Created,Answer\ntwin@example.org,2025-01-01,yes\nsolo@example.org,2025-01-02,no\n',
+    'form_all.csv': 'Created,Email,Answer,Respondent\n2025-01-01,twin@example.org,yes,R1\n2025-01-02,solo@example.org,no,R2\n',
+  }, '  email: Email\n  created_at: Created\n');
+  const { stats } = await run(w);
+  assert.equal(stats.contacts_total, 2);
+  assert.deepEqual(stats.same_address_rows, { groups: 0, stacked: 0, capped: 0, max_rows: 0, by_source: [] });
+  const twin = d36Source(w, 'twin@example.org');
+  assert.equal(twin.occurrences, 2);
+  assert.equal(twin.raw.Respondent, 'R1');
+  assert.equal('_merged_rows' in twin.raw, false);
 });
