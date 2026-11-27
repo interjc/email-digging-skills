@@ -26,3 +26,18 @@ masking:
 backups:
   # Database backups kept in workspace/database/backups/ (oldest are pruned).
   keep: 20
+
+# Sending (D39, docs/design/sending.md). Addresses here stay local (config.yaml is git-ignored).
+sending:
+  senders: {}
+  #  default: { email: news@your-domain.example, name: Your Name }
+  test_recipients: {}
+  #  me: you@your-domain.example        # `send test <id> --to me`
+  quiet_hours: null
+  #  { start: "21:00", end: "08:00", tz: Asia/Tokyo }
+
+providers: {}
+#  brevo:
+#    daily_cap: 300              # Brevo free plan
+#    name_attribute: FIRSTNAME
+#    list_prefix: edp

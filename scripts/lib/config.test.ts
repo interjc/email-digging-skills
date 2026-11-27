@@ -22,6 +22,8 @@ test('missing config.yaml gives the documented defaults and <repo>/workspace', (
     consent: { opt_in_bases: ['opt_in'], opt_in_sources: [] },
     masking: { keep_domain: true },
     backups: { keep: 20 },
+    sending: { senders: {}, test_recipients: {}, quiet_hours: null },
+    providers: {},
   });
   assert.deepEqual(warnings, []);
 });
@@ -35,6 +37,8 @@ test('config.example.yaml parses to the same values as the defaults', () => {
     consent: { opt_in_bases: ['opt_in'], opt_in_sources: [] },
     masking: { keep_domain: true },
     backups: { keep: 20 },
+    sending: { senders: {}, test_recipients: {}, quiet_hours: null },
+    providers: {},
   });
 });
 
@@ -130,4 +134,27 @@ test('the workspace lookup in config.yaml does not print YAML warnings either', 
     process.removeListener('warning', onWarning);
   }
   assert.ok(!printed.join('').includes('leak'), printed.join(''));
+});
+
+test('D39: sending and providers sections parse; errors never echo addresses', () => {
+  const { config } = parseConfig([
+    'sending:',
+    '  senders: { default: { email: news@example.com, name: Example News } }',
+    '  test_recipients: { me: me@example.org }',
+    '  quiet_hours: { start: "21:00", end: "08:00", tz: Asia/Tokyo }',
+    'providers:',
+    '  brevo: { daily_cap: 300 }',
+  ].join('\n'));
+  assert.deepEqual(config.sending.senders, { default: { email: 'news@example.com', name: 'Example News' } });
+  assert.deepEqual(config.sending.test_recipients, { me: 'me@example.org' });
+  assert.deepEqual(config.sending.quiet_hours, { start: '21:00', end: '08:00', tz: 'Asia/Tokyo' });
+  assert.deepEqual(config.providers, { brevo: { daily_cap: 300 } });
+  assert.deepEqual(parseConfig('').config.sending, { senders: {}, test_recipients: {}, quiet_hours: null });
+  for (const bad of [
+    'sending: { test_recipients: { me: not-an-address } }',
+    'sending: { test_recipients: { Me: me@example.org } }',
+    'sending: { senders: { default: { email: news@example.com } } }',
+    'sending: { quiet_hours: { start: "25:00", end: "08:00", tz: Asia/Tokyo } }',
+    'sending: { quiet_hours: { start: "21:00", end: "08:00", tz: Nowhere/City } }',
+  ]) assert.throws(() => parseConfig(bad), (e: Error) => !e.message.includes('@example'));
 });

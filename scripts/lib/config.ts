@@ -21,6 +21,8 @@ const KNOWN_KEYS: Record<string, readonly string[] | null> = {
   consent: ['opt_in_bases', 'opt_in_sources'],
   masking: ['keep_domain'],
   backups: ['keep'],
+  sending: ['senders', 'test_recipients', 'quiet_hours'],
+  providers: null,
 };
 
 export const DEFAULTS = {
@@ -29,6 +31,54 @@ export const DEFAULTS = {
   masking: { keep_domain: true },
   backups: { keep: 20 },
 } as const;
+
+const ALIAS_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const ADDRESS_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** D39 `sending:` section. Messages name keys and aliases, never addresses. */
+function parseSending(sending: Record<string, unknown>): PipelineConfig['sending'] {
+  const aliasMap = (v: unknown, label: string): Record<string, unknown> => {
+    if (v === undefined || v === null) return {};
+    if (!isRecord(v)) throw new Error(`config.yaml: "sending.${label}" must be a mapping of alias → value.`);
+    for (const k of Object.keys(v)) if (!ALIAS_RE.test(k)) throw new Error(sanitizeText(`config.yaml: "sending.${label}" alias "${k}" must use lowercase letters, digits, _ and - (at most 32).`));
+    return v;
+  };
+  const senders: PipelineConfig['sending']['senders'] = {};
+  for (const [alias, v] of Object.entries(aliasMap(sending.senders, 'senders'))) {
+    if (!isRecord(v) || typeof v.email !== 'string' || !ADDRESS_RE.test(v.email.trim()) || typeof v.name !== 'string' || v.name.trim() === '') {
+      throw new Error(`config.yaml: "sending.senders.${alias}" needs an email address and a name.`);
+    }
+    senders[alias] = { email: v.email.trim(), name: v.name.trim() };
+  }
+  const test: Record<string, string> = {};
+  for (const [alias, v] of Object.entries(aliasMap(sending.test_recipients, 'test_recipients'))) {
+    if (typeof v !== 'string' || !ADDRESS_RE.test(v.trim())) throw new Error(`config.yaml: "sending.test_recipients.${alias}" must be an email address.`);
+    test[alias] = v.trim();
+  }
+  let quiet: PipelineConfig['sending']['quiet_hours'] = null;
+  const q = sending.quiet_hours;
+  if (q !== undefined && q !== null) {
+    if (!isRecord(q) || typeof q.start !== 'string' || !HHMM_RE.test(q.start) || typeof q.end !== 'string' || !HHMM_RE.test(q.end) || typeof q.tz !== 'string') {
+      throw new Error('config.yaml: "sending.quiet_hours" must be { start: "HH:MM", end: "HH:MM", tz: <IANA zone> }.');
+    }
+    try { new Intl.DateTimeFormat('en', { timeZone: q.tz }); } catch { throw new Error('config.yaml: "sending.quiet_hours.tz" is not a known time zone.'); }
+    quiet = { start: q.start, end: q.end, tz: q.tz };
+  }
+  return { senders, test_recipients: test, quiet_hours: quiet };
+}
+
+function parseProviders(v: unknown): PipelineConfig['providers'] {
+  if (v === undefined || v === null) return {};
+  if (!isRecord(v)) throw new Error('config.yaml: "providers" must be a mapping of provider name → settings.');
+  const out: PipelineConfig['providers'] = {};
+  for (const [name, settings] of Object.entries(v)) {
+    if (settings === null || settings === undefined) { out[name] = {}; continue; }
+    if (!isRecord(settings)) throw new Error(sanitizeText(`config.yaml: "providers.${name}" must be a mapping.`));
+    out[name] = settings;
+  }
+  return out;
+}
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -116,6 +166,8 @@ function parseConfigUnsafe(text: string): { config: Omit<PipelineConfig, 'worksp
       },
       masking: { keep_domain: keepDomain },
       backups: { keep },
+      sending: parseSending(section(doc, 'sending')),
+      providers: parseProviders(doc.providers),
     },
     warnings,
   };

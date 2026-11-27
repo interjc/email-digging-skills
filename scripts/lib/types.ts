@@ -94,6 +94,15 @@ export interface PipelineConfig {
     /** Number of database backups to keep in database/backups/. Default 20. */
     keep: number;
   };
+  /** D39: sending defaults (docs/design/sending.md). Missing = no sender configured; `send` refuses. */
+  sending: {
+    senders: Record<string, { email: string; name: string }>;
+    /** Alias → address. Addresses never go on the command line. */
+    test_recipients: Record<string, string>;
+    quiet_hours: { start: string; end: string; tz: string } | null;
+  };
+  /** D39: per-provider settings (`providers.<name>`), passed to the adapter as SenderContext.config. */
+  providers: Record<string, Record<string, unknown>>;
 }
 
 export interface MetaFile {

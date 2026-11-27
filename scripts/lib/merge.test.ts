@@ -28,6 +28,8 @@ const CONFIG: PipelineConfig = {
   consent: { opt_in_bases: ['opt_in'], opt_in_sources: [] },
   masking: { keep_domain: true },
   backups: { keep: 20 },
+  sending: { senders: {}, test_recipients: {}, quiet_hours: null },
+  providers: {},
 };
 
 interface Ws {
