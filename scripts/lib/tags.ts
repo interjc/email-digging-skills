@@ -10,7 +10,7 @@ import { parseDate } from './read/dates.ts';
 const KINDS: readonly SourceKind[] = ['product', 'event', 'other'];
 const SOURCE_KEYS = ['tag', 'field', 'equals', 'not_equals', 'nonempty', 'gt', 'gte', 'lt', 'lte', 'within_days', 'map'];
 const TEST_KEYS = ['equals', 'not_equals', 'nonempty', 'gt', 'gte', 'lt', 'lte', 'within_days'];
-const DERIVED_KEYS = ['tag', 'any_tags', 'all_tags', 'none_tags', 'any_sources', 'all_sources', 'min_sources', 'kind', 'note'];
+const DERIVED_KEYS = ['tag', 'any_tags', 'all_tags', 'none_tags', 'any_sources', 'all_sources', 'min_sources', 'kind', 'none_kinds', 'note'];
 const TEMPLATE = '{value}';
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -133,7 +133,12 @@ export function parseDerivedTagRules(raw: unknown, errors: string[]): DerivedTag
       else if (rule.min_sources === undefined) errors.push(`${where}.kind: only used together with min_sources`);
       else rule.kind = e.kind as SourceKind;
     }
-    if (conditions === 0) errors.push(`${where}: needs at least one of any_tags, all_tags, none_tags, any_sources, all_sources, min_sources`);
+    if (e.none_kinds !== undefined && e.none_kinds !== null) {
+      const list = stringList(e.none_kinds, `${where}.none_kinds`, errors);
+      if (list && list.some((k) => !KINDS.includes(k.trim() as SourceKind))) errors.push(`${where}.none_kinds: each must be one of ${KINDS.join(', ')}`);
+      else if (list) { rule.none_kinds = list.map((k) => k.trim() as SourceKind); conditions++; }
+    }
+    if (conditions === 0) errors.push(`${where}: needs at least one of any_tags, all_tags, none_tags, any_sources, all_sources, min_sources, none_kinds`);
     if (tag !== null) rules.push(rule);
   });
   return rules;
@@ -213,6 +218,7 @@ export function evaluateDerivedTags(
     if (r.none_tags && r.none_tags.some((t) => all.has(t))) continue;
     if (r.any_sources && !r.any_sources.some((s) => names.has(s))) continue;
     if (r.all_sources && !r.all_sources.every((s) => names.has(s))) continue;
+    if (r.none_kinds && sources.some((s) => (r.none_kinds as string[]).includes(s.kind))) continue;
     if (r.min_sources !== undefined && sources.filter((s) => r.kind === undefined || s.kind === r.kind).length < r.min_sources) continue;
     if (!out.has(r.tag)) out.set(r.tag, r.origin);
     all.add(r.tag);

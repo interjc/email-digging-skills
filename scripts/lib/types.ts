@@ -162,6 +162,8 @@ export interface DerivedTagRule {
   /** At least this many current sources (of `kind`, when given). */
   min_sources?: number;
   kind?: SourceKind;
+  /** None of the contact's current sources is of these kinds (D37, e.g. event-only contacts). */
+  none_kinds?: SourceKind[];
   origin: string;
 }
 

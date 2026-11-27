@@ -53,3 +53,18 @@ Back to the [board](README.md). Append new decisions at the end. Never rewrite o
   `mask-data` drops the stacking keys.
 - Merge-stats counter (Fable defect 9) adopted on the user's go ("可以按 fable 建议来"): `MergeStats.same_address_rows`,
   printed by clean-and-merge and in the run report (counts only).
+
+## 2026-11-28: answers before sending; sending replaces Listmonk
+
+- Event-only contacts (only event sources, transactional basis): "可以标记以后加到宽松名单，这些人应该可以认作是关注新的优惠活动的人".
+  Done: derived tag condition `none_kinds` (D37), workspace rule `event-only`; the loose list (`v_not_blocked`)
+  already holds them. The strict list is unchanged.
+- Role addresses: "保留". No exclusion rule.
+- Source files: "第一次清洗的时候，应该读所有可能包含数据的文件，做合并、汇总、去重的一系列工作". Done in the workspace
+  (twin files listed; a column-subset twin is listed before the fuller file, since later = newer). Tool change
+  (D38: list duplicates by default, coverage check for unlisted files and subdirectories) is under review (R8).
+- Backups: "本地如果不做特殊要求不做加密（只需要确保 gitleak 的防止）". Open question closed: no local encryption;
+  gitleaks 8.30.1 is on PATH, the pre-commit hook runs it with the staged-email scan, full-history scan clean.
+- Listmonk: "Listmonk 帮我做到 todo 里" → docs/TODO.md. Sending: "未来我可能会直接把发送邮件的 provider 资源给你，你帮我统筹发送，
+  所以你要维护一个 email send 相关的 skill 和 scripts，我预计可能主要使用 brevo 等服务" → D39, design review R8 on
+  Fable 5.2 (its recommendation decides open points, per the 2026-11-27 rule).

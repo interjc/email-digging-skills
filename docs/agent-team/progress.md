@@ -5,6 +5,7 @@ Back to the [board](README.md). Dates are absolute (YYYY-MM-DD). Acceptance numb
 ## Status snapshot
 
 <!-- newest first: one entry per recently accepted, committed or in-flight task -->
+- 2026-11-28: user answers (decisions.md): event-only → loose list (tag `event-only`, new `none_kinds` condition), role addresses kept, read every data file (workspace re-merged, same totals), no local backup encryption (gitleaks on PATH). Listmonk → docs/TODO.md. In flight: R8 design review of D38 + D39 sending (Brevo) on OpenCode Fable 5.2.
 - 2026-11-27: T14 accepted (agy-sha gemini-4-neon high): tags preset, sendable/export --tag, attributes.tags. Director removed its ad-hoc SQL parser that made v_contact_tags.tags readable (kept D33 fail-closed; preset declares tags safe instead).
 - 2026-11-27: T13 accepted (Codex gpt-leon gpt-6.2-sol high): deferred R5-2…R5-7 fixed, 7 regression tests. D37 contact tags by director (rules in meta.md + overrides/tags.yaml, migration 0003, masked copy classifies contact_tags). User: Listmonk not deployed yet, prepare everything before it.
 - 2026-11-27: D36 (same address under several user ids in one source: latest user wins, empty name/locale filled, other rows stacked in raw_fields._merged_rows). Rule questions reviewed by Fable 5.2 on OpenCode (R7, read-only, user: "以他的推荐为准"); director implemented its recommendations and defect fixes (merge logic is not outsourced).
@@ -39,7 +40,7 @@ Back to the [board](README.md). Dates are absolute (YYYY-MM-DD). Acceptance numb
 ## Open questions
 
 <!-- questions only the human can answer; never delete, mark answered -->
-- [open] Backups: requirements §12 says backups must be encrypted. Local pre-merge backups in workspace/database/backups/ are unencrypted for now (same protection as the main db). Encrypt them, or only encrypt off-machine copies?
+- [answered 2026-11-28: no local encryption; gitleaks + staged-email scan guard the repo] Backups: requirements §12 says backups must be encrypted. Local pre-merge backups in workspace/database/backups/ are unencrypted for now (same protection as the main db). Encrypt them, or only encrypt off-machine copies?
 - [open] Paid verification service (requirements §13) — not needed for phase 1.
 - [answered 2026-11-26 by the user, via side chat] Real-data run: the first real source is placed in workspace/resources/ (UTF-8-BOM form export). Its meta.md details are being settled with the user in the side chat. Before T10, still check that its meta.md exists and ask whether more sources are coming.
 

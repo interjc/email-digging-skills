@@ -73,6 +73,7 @@ test('derived tag rules: conditions combine with AND, later rules see earlier on
     { tag: 'both', all_sources: ['src-a', 'src-b'] },
     { tag: 'events-2', min_sources: 2, kind: 'event' },
     { tag: 'vip', any_tags: 'paid-any', any_sources: 'src-a' },
+    { tag: 'event-only', min_sources: 1, kind: 'event', none_kinds: ['product', 'other'] },
   ], errors);
   assert.deepEqual(errors, []);
   const srcs = [{ source: 'src-a', kind: 'product' }, { source: 'ev-1', kind: 'event' }, { source: 'ev-2', kind: 'event' }];
@@ -81,8 +82,11 @@ test('derived tag rules: conditions combine with AND, later rules see earlier on
   assert.equal(a.get('vip'), 'tags.yaml[5]');
   const b = evaluateDerivedTags(r, new Set(['course:free']), [...srcs, { source: 'src-b', kind: 'product' }]);
   assert.deepEqual([...b.keys()], ['free-only', 'both', 'events-2']);
+  // Only event sources → event-only; a product source anywhere rules it out.
+  const c = evaluateDerivedTags(r, new Set(), [{ source: 'ev-1', kind: 'event' }]);
+  assert.deepEqual([...c.keys()], ['event-only']);
 
   const bad: string[] = [];
-  parseDerivedTagRules([{ tag: 'x' }, { tag: 'y', kind: 'event', any_tags: 'a' }, { tag: 'z', min_sources: 0 }, { tag: 'q', any_tags: 'a', extra: 1 }], bad);
-  assert.equal(bad.length, 5); // z: bad min_sources and then no condition left
+  parseDerivedTagRules([{ tag: 'x' }, { tag: 'y', kind: 'event', any_tags: 'a' }, { tag: 'z', min_sources: 0 }, { tag: 'q', any_tags: 'a', extra: 1 }, { tag: 'k', none_kinds: ['shop'] }], bad);
+  assert.equal(bad.length, 7); // z: bad min_sources and then no condition left
 });

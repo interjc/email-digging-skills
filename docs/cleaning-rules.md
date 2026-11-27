@@ -231,6 +231,7 @@ Every condition given must hold, and a later rule sees the tags of earlier ones:
 | `any_tags`, `all_tags`, `none_tags` | has any, all or none of these tags |
 | `any_sources`, `all_sources` | is in any or all of these sources |
 | `min_sources` (+ optional `kind`) | is in at least this many sources (of that kind) |
+| `none_kinds` | is in no source of these kinds (`product`, `event`, `other`) |
 
 ```yaml
 - tag: paid-any
@@ -241,6 +242,10 @@ Every condition given must hold, and a later rule sees the tags of earlier ones:
 - tag: events-2plus
   min_sources: 2
   kind: event
+- tag: event-only
+  min_sources: 1
+  kind: event
+  none_kinds: [product, other]
 ```
 
 The merge warns when a rule's column is in no row of its source, and when a derived rule refers

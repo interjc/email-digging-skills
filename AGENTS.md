@@ -63,7 +63,7 @@ files with the `.ts` extension, shared types come from `scripts/lib/types.ts`.
 - Model policy: auto; compute, roles and fallbacks follow the user's global plan (user, 2026-11-26: "我想用全局的委派规则")
 - Cost preference: see compute plan profile (`compute-config.mjs start`)
 - Decided: 2026-11-26, confirmed by the user
-- Environment (checked 2026-11-26): Node.js 26.7.0, git 2.55.0, pnpm 12.23.0, Codex CLI 0.172.0, agy 1.5.17, OpenCode 2.4.1; gitleaks not installed locally (CI runs it)
+- Environment (checked 2026-11-26): Node.js 26.7.0, git 2.55.0, pnpm 12.23.0, Codex CLI 0.172.0, agy 1.5.17, OpenCode 2.4.1; gitleaks 8.30.1 on PATH (checked 2026-11-28; the pre-commit hook runs it, CI too)
 - Team board: [docs/agent-team/README.md](docs/agent-team/README.md) + native task list
 - External delegation: roster (global compute plan; no per-session question)
 - External confidentiality: global `~/.subagent-team/confidentiality.md` (full for the rostered teams); real workspace data is off-limits to every agent beyond masked script output
