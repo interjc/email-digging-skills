@@ -11,7 +11,7 @@ import { checkDns, checkOverrides, hash, HOUR, normalizedAddress, quietUntil } f
 import type { Campaign, TxtResolver } from './campaign.ts';
 import { batchesFor, ensureCampaign, initialState, latestPlan, readJournal, RESOLVED_NOT_SENT, saver, testsFor, transaction } from './records.ts';
 import type { BatchRow, PlanRow, TestRow } from './records.ts';
-import { pullSuppressions, reconcile, requireTerminal } from './reconcile.ts';
+import { hasVerifiedSend, pullSuppressions, reconcile, requireTerminal } from './reconcile.ts';
 
 export interface Sending {
   db: DatabaseSync;
@@ -269,6 +269,17 @@ function verifyAudience(audience: AudienceRecipient[], expected: string | undefi
   return batch;
 }
 
+function hasCompletedStrictCampaign(db: DatabaseSync): boolean {
+  const completed = db.prepare("SELECT id FROM campaigns WHERE list = 'strict' AND status = 'completed' AND halt_reason IS NULL");
+  for (const { id } of completed.iterate()) {
+    const batches = batchesFor(db, String(id)).filter((row) => row.note !== RESOLVED_NOT_SENT);
+    if (batches.length && batches.every((row) => hasVerifiedSend({ ...row, statistics: readJournal(row).local?.statistics }))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function runCampaign(run: Sending, planId: string, count: number) {
   const { db, campaign, ctx, sender } = run;
   const plan = latestPlan(db, campaign.id);
@@ -280,7 +291,7 @@ export async function runCampaign(run: Sending, planId: string, count: number) {
   if (recorded.status !== 'planned' && recorded.status !== 'sending') {
     throw new PreconditionError(`This campaign is ${recorded.status}.`);
   }
-  if (campaign.list === 'not_blocked' && !db.prepare("SELECT 1 FROM campaigns WHERE list = 'strict' AND status = 'completed' AND halt_reason IS NULL LIMIT 1").get()) {
+  if (campaign.list === 'not_blocked' && !hasCompletedStrictCampaign(db)) {
     throw new PreconditionError('Complete a strict campaign without a halt before sending a not_blocked campaign.');
   }
   if (!db.prepare("SELECT 1 FROM campaign_tests WHERE campaign_id = ? AND content_hash = ? AND state = 'submitted' LIMIT 1")
@@ -314,8 +325,7 @@ export async function runCampaign(run: Sending, planId: string, count: number) {
     const status = await reconcile(db, sender, ctx, recorded, false);
     if (status.status === 'halted') throw new PreconditionError('This campaign is halted.');
     const previous = status.batches.find((entry) => entry.batch_no === prior.batch_no);
-    if (previous?.state !== 'submitted' || !previous.reconciled_at ||
-        previous.statistics?.provider_status.toLowerCase() !== 'sent' || !previous.statistics.sent) {
+    if (!previous || !hasVerifiedSend(previous)) {
       throw new PreconditionError('The previous batch must be reconciled with a positive provider sent count.');
     }
     requireSpacing(run, prior);

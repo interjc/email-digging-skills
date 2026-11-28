@@ -1,9 +1,9 @@
 # Brevo sender
 
 The `sender` export uses Brevo marketing campaigns. Each test or batch imports into
-its own list, then creates a campaign for that list. Brevo handles unsubscribe links,
-unsubscribe headers and its account blocklist. Set `BREVO_API_KEY` in the repository's
-ignored `.env`.
+a list reserved exclusively for that delivery. Keep delivery lists free of manual
+edits and other automations. Brevo handles unsubscribe links, unsubscribe headers and
+its account blocklist. Set `BREVO_API_KEY` in the repository's ignored `.env`.
 
 In the ignored `config.yaml`, `providers.brevo.daily_cap` defaults to 300,
 `name_attribute` to `FIRSTNAME`, and `list_prefix` to `edp`. Set
@@ -20,10 +20,15 @@ recipient fails before campaign creation. The campaign API takes HTML. The optio
 validated and included in the content hash. The HTML must include any required reason
 line. Cleanup deletes the delivery lists and keeps the campaigns for statistics.
 
+Before requesting a send, the adapter checks the saved draft's sender and targeting,
+then fetches the list members again and compares their count and fingerprint against
+the verified import. A failed check puts the delivery into `needs_human`.
+
 An operator can use `send resolve` after checking a failed or uncertain delivery in
 the dashboard. The adapter checks for a draft or absent campaign before a
-`not-sent` resolution. A campaign can complete after every batch is reconciled and
-`send status` runs at least 48 hours after the final send request.
+`not-sent` resolution. A campaign can complete once every batch has been reconciled
+with a positive provider sent count and `send status` runs at least 48 hours after
+the final send request.
 
 ## Offline verification
 
@@ -36,6 +41,7 @@ checked against a live account**.
 - Campaign status names and transitions after `sendNow`, including the meaning of
   a draft after an unanswered or rejected request, and the presence and shape of
   `campaignStats` when global totals are empty.
+- The saved campaign's sender and targeting fields used for pre-send verification.
 - The contact-list quota estimate of about 300 and the reported limits or
   existing-contact behavior of Brevo's `sendTest`. This adapter uses a regular
   campaign targeting configured test aliases.

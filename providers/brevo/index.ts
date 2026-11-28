@@ -1,4 +1,4 @@
-import { normalizedAddress } from '../../scripts/lib/send/campaign.ts';
+import { hash, normalizedAddress } from '../../scripts/lib/send/campaign.ts';
 import type {
   Delivery, DeliveryContent, DeliveryJournal, DeliveryStatus, ProviderSuppression, RecipientOutcome,
   Sender, SenderContext, SenderPreflight, SuppressionReason,
@@ -189,25 +189,23 @@ async function submit(
     return actual;
   }
 
-  let verifiedNow = false;
   if (journal.state === 'import_submitted') {
     await api.process(id(journal.provider_state.import_id));
     const actual = await verifyMembers();
     if (!actual) return write({ state: 'failed', note: 'unplanned-list-members' });
-    write({ state: 'import_verified', accepted_count: actual.length }, { accepted_count: actual.length });
-    verifiedNow = true;
+    write({ state: 'import_verified', accepted_count: actual.length }, {
+      accepted_count: actual.length, list_membership_hash: hash(actual.sort()),
+    });
   }
 
-  if (!verifiedNow) {
-    const actual = await verifyMembers();
-    if (!actual || actual.length !== number(journal.provider_state.accepted_count)) {
-      return write({ state: 'failed', note: 'list-membership-changed' });
-    }
+  const expectedCount = number(journal.provider_state.accepted_count);
+  const expectedMembership = journal.provider_state.list_membership_hash;
+  if (expectedCount === null || typeof expectedMembership !== 'string') {
+    return write({ state: 'needs_human', note: 'missing-verified-list-membership' });
   }
-  if (journal.accepted_count === 0 || delivery.kind === 'test' && journal.accepted_count !== planned.size) {
+  if (expectedCount === 0 || delivery.kind === 'test' && expectedCount !== planned.size) {
     return write({ state: 'failed', note: 'insufficient-list-members' });
   }
-  const resumingDraft = journal.state === 'campaign_created';
   if (journal.state === 'import_verified') {
     const { match } = await lookup(api, '/emailCampaigns', 'campaigns', delivery.name);
     let campaign: number;
@@ -216,9 +214,6 @@ async function submit(
         return write({ state: 'failed', note: 'campaign-name-already-in-use' });
       }
       campaign = id(match.id);
-      if (!await matchesDraft(api, campaign, list)) {
-        return write({ state: 'needs_human', note: 'existing-campaign-does-not-match-delivery' });
-      }
     } else {
       const content = delivery.content;
       const map = (value: string) => field ? substitute(value, field) : value;
@@ -236,8 +231,19 @@ async function submit(
 
   if (journal.state !== 'campaign_created') throw new Error('Unexpected Brevo delivery state.');
   const campaign = campaignRef(journal);
-  if (resumingDraft && !await matchesDraft(api, campaign, list)) {
+  let draftMatches: boolean;
+  let actual: string[] | null;
+  try {
+    draftMatches = await matchesDraft(api, campaign, list, delivery.content.from);
+    actual = draftMatches ? await verifyMembers() : null;
+  } catch {
+    return write({ state: 'needs_human', note: 'pre-send-verification-unavailable' });
+  }
+  if (!draftMatches) {
     return write({ state: 'needs_human', note: 'recorded-campaign-does-not-match-delivery' });
+  }
+  if (!actual || actual.length !== expectedCount || hash(actual.sort()) !== expectedMembership) {
+    return write({ state: 'needs_human', note: 'pre-send-list-membership-changed' });
   }
   write({ state: 'send_requested' });
   try {
@@ -250,12 +256,15 @@ async function submit(
   return write({ state: 'submitted' });
 }
 
-async function matchesDraft(api: BrevoApi, campaign: number, list: number): Promise<boolean> {
+async function matchesDraft(api: BrevoApi, campaign: number, list: number, from: DeliveryContent['from']): Promise<boolean> {
   const current = await api.request('GET', `/emailCampaigns/${campaign}`);
   if (safeStatus(current.status) !== 'draft') return false;
+  const sender = object(current.sender);
+  if (typeof sender.email !== 'string' || normalizedAddress(sender.email) !== from.email || sender.name !== from.name) return false;
   const recipients = object(current.recipients);
   return Array.isArray(recipients.lists) && recipients.lists.length === 1 && recipients.lists[0] === list &&
-    (!Array.isArray(recipients.exclusionLists) || recipients.exclusionLists.length === 0);
+    Object.entries(recipients).every(([key, value]) => key === 'lists' ||
+      (['exclusionLists', 'segments', 'segmentIds'].includes(key) && Array.isArray(value) && value.length === 0));
 }
 
 function statistics(data: Record<string, unknown>): DeliveryStatus {

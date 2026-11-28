@@ -16,7 +16,7 @@ export const API_KEY = 'fixture-api-key';
 export function mockBrevo(script?: Script) {
   const requests: MockRequest[] = [];
   const lists = new Map<number, { name: string; emails: string[] }>();
-  const campaigns = new Map<number, { name: string; list: number; status: string }>();
+  const campaigns = new Map<number, { name: string; list: number; status: string; sender?: { email: string; name: string } }>();
   const reports = new Map<number, string>();
   const exports = new Map<string, string>();
   const state = {
@@ -93,7 +93,10 @@ export function mockBrevo(script?: Script) {
     if (path === '/emailCampaigns' && method === 'POST') {
       const id = nextId++;
       const lists = (body?.recipients as { listIds: number[] }).listIds;
-      campaigns.set(id, { name: String(body?.name), list: lists[0]!, status: 'draft' });
+      campaigns.set(id, {
+        name: String(body?.name), list: lists[0]!, status: 'draft',
+        sender: body?.sender as { email: string; name: string },
+      });
       return json({ id });
     }
     const campaign = /^\/emailCampaigns\/(\d+)(?:\/(sendNow|exportRecipients))?$/.exec(path);
@@ -111,7 +114,7 @@ export function mockBrevo(script?: Script) {
         return json({ processId });
       }
       return json({
-        status: recorded.status, recipients: { lists: [recorded.list], exclusionLists: [] },
+        status: recorded.status, sender: recorded.sender, recipients: { lists: [recorded.list], exclusionLists: [] },
         statistics: { globalStats: state.stats, campaignStats: state.campaignStats },
       });
     }

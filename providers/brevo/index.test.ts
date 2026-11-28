@@ -59,7 +59,13 @@ test('Brevo retries a rate-limited read at most once and never retries sendNow',
 
 test('Brevo sends minimum contact data and maps personalization in the HTML and subject', async () => {
   const mock = mockBrevo();
+  mock.state.afterRequest = ({ method, path }) => {
+    if (method === 'POST' && path === '/emailCampaigns') mock.lists.get(1)!.emails.reverse();
+  };
   assert.equal((await sender.submit(context(mock), delivery, initial, () => {})).state, 'submitted');
+  assert.deepEqual(mock.requests.slice(-3).map(({ method, path }) => [method, path]), [
+    ['GET', '/emailCampaigns/3'], ['GET', '/contacts/lists/1/contacts'], ['POST', '/emailCampaigns/3/sendNow'],
+  ]);
   assert.deepEqual(mock.calls('POST', '/contacts/import')[0]?.body, {
     listIds: [1], updateExistingContacts: true, emptyContactsAttributes: false,
     jsonBody: [{ email: 'one@example.org', attributes: { FIRSTNAME: 'Example Name' } }, { email: 'two@example.org' }],
@@ -82,6 +88,70 @@ test('Brevo refuses an oversized list and rejects an unexpected list member even
     assert.equal(mock.calls('POST', '/emailCampaigns').length, 0);
     assert.equal(mock.calls('POST', /\/sendNow$/).length, 0);
   }
+});
+
+test('Brevo stops when a contact joins the delivery list after campaign creation', async () => {
+  const mock = mockBrevo();
+  mock.state.afterRequest = ({ method, path }) => {
+    if (method === 'POST' && path === '/emailCampaigns') {
+      mock.lists.get(1)!.emails.push('other@example.org');
+    }
+  };
+  let saved = initial;
+  const result = await sender.submit(context(mock), delivery, initial, (row) => { saved = row; });
+  assert.equal(result.state, 'needs_human');
+  assert.equal(result.note, 'pre-send-list-membership-changed');
+  assert.deepEqual(saved, result);
+  assert.equal(mock.calls('POST', /\/sendNow$/).length, 0);
+});
+
+test('Brevo stops when a partial list swaps one planned contact for another', async () => {
+  const mock = mockBrevo();
+  mock.state.importEmails = (emails) => emails.slice(0, 1);
+  mock.state.afterRequest = ({ method, path }) => {
+    if (method === 'POST' && path === '/emailCampaigns') {
+      mock.lists.get(1)!.emails = [recipients[1]!.email];
+    }
+  };
+  const result = await sender.submit(context(mock), delivery, initial, () => {});
+  assert.equal(result.state, 'needs_human');
+  assert.equal(result.note, 'pre-send-list-membership-changed');
+  assert.equal(result.accepted_count, 1);
+  assert.equal(mock.calls('POST', /\/sendNow$/).length, 0);
+});
+
+test('Brevo refuses a saved campaign with changed targets or sender', async () => {
+  for (const change of [
+    { recipients: { lists: [1, 2] } },
+    { recipients: { lists: [1], segments: [2] } },
+    { recipients: { lists: [1], exclusionLists: [2] } },
+    { recipients: { lists: [1], exclusionLists: 2 } },
+    { sender: { ...delivery.content.from, email: 'other@example.org' } },
+    { sender: { ...delivery.content.from, name: 'Other Sender' } },
+  ]) {
+    const mock = mockBrevo(({ path }) => /^\/emailCampaigns\/\d+$/.test(path) ? Response.json({
+      status: 'draft', sender: delivery.content.from, recipients: { lists: [1] }, ...change,
+    }) : undefined);
+    const result = await sender.submit(context(mock), delivery, initial, () => {});
+    assert.equal(result.state, 'needs_human');
+    assert.equal(result.note, 'recorded-campaign-does-not-match-delivery');
+    assert.equal(mock.calls('POST', /\/sendNow$/).length, 0);
+  }
+});
+
+test('Brevo stops when a saved draft has no verified membership fingerprint', async () => {
+  const mock = mockBrevo();
+  const ctx = context(mock);
+  let saved = initial;
+  await assert.rejects(sender.submit(ctx, delivery, initial, (row) => {
+    saved = row;
+    if (row.state === 'campaign_created') throw new Error('interrupted after saving');
+  }), /interrupted/);
+  delete saved.provider_state.list_membership_hash;
+  const result = await sender.submit(ctx, delivery, saved, () => {});
+  assert.equal(result.state, 'needs_human');
+  assert.equal(result.note, 'missing-verified-list-membership');
+  assert.equal(mock.calls('POST', /\/sendNow$/).length, 0);
 });
 
 test('Brevo refuses an empty batch or a partial test before creating a campaign', async () => {
@@ -129,7 +199,7 @@ test('Brevo checks a definite send rejection once and records draft as failed or
     assert.equal(result.state, status === 'draft' ? 'failed' : 'submitted');
     assert.equal(result.note, status === 'draft' ? 'send-request-http-400' : null);
     assert.equal(mock.calls('POST', /\/sendNow$/).length, 1);
-    assert.equal(mock.calls('GET', /\/emailCampaigns\/\d+$/).length, 1);
+    assert.equal(mock.calls('GET', /\/emailCampaigns\/\d+$/).length, 2);
   }
 });
 

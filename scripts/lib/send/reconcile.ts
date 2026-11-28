@@ -52,6 +52,14 @@ const RULES = [
 
 type Check = { row: BatchRow; status: DeliveryStatus };
 
+export function hasVerifiedSend(batch: Pick<BatchRow, 'state' | 'reconciled_at'> & {
+  statistics?: DeliveryStatus | null;
+}): boolean {
+  const stats = batch.statistics;
+  return batch.state === 'submitted' && Boolean(batch.reconciled_at) &&
+    stats?.provider_status?.toLowerCase() === 'sent' && stats.sent !== null && stats.sent > 0;
+}
+
 async function reconcileBatch(
   db: DatabaseSync, sender: Sender, ctx: SenderContext, { row, status }: Check,
 ): Promise<void> {
@@ -189,21 +197,22 @@ export async function reconcile(
     testStatuses.push({ id: row.id, state: journal.state, reconciled: sent });
   }
 
-  const batches = batchesFor(db, id);
+  const statistics = new Map(checked.map(({ row, status }) => [row.batch_no, status]));
+  const batches = batchesFor(db, id).map((row) => ({ ...row, statistics: statistics.get(row.batch_no) ?? null }));
   const plannedBatches = batches.filter((row) => row.note !== RESOLVED_NOT_SENT);
   const plan = latestPlan(db, id);
   const lastRequest = plannedBatches.at(-1)?.requested_at;
   if (complete && !totals.halt && recorded.status === 'sending' && plan && lastRequest &&
       Date.parse(time) - Date.parse(lastRequest) >= 48 * HOUR &&
       plannedBatches.filter((row) => row.plan_id === plan.id).length === (JSON.parse(plan.batches) as number[]).length &&
-      plannedBatches.every((row) => row.state === 'submitted' && row.reconciled_at !== null)) {
+      plannedBatches.every(hasVerifiedSend)) {
     db.prepare("UPDATE campaigns SET status = 'completed', updated_at = ? WHERE id = ?").run(time, id);
   }
   return {
     campaign: id, status: db.prepare('SELECT status FROM campaigns WHERE id = ?').get(id)?.status,
     sent: totals.sent, rates: totals.rates,
-    batches: batches.map(({ batch_no, state, reconciled_at, note }) => ({
-      batch_no, state, reconciled_at, statistics: checked.find(({ row }) => row.batch_no === batch_no)?.status ?? null,
+    batches: batches.map(({ batch_no, state, reconciled_at, note, statistics }) => ({
+      batch_no, state, reconciled_at, statistics,
       ...(note === MEMBERSHIP_NOTE ? { note } : {}),
     })),
     tests: testStatuses,
