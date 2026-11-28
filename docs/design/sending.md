@@ -1,8 +1,14 @@
 # Sending (D39)
 
-Phase 2 design: send campaigns to the local sendable lists through a provider API, Brevo first. The
-local database stays the only source of truth; the provider holds a disposable copy of each audience.
+The planned delivery path is **Amazon SES Tokyo (`ap-northeast-1`) with a self-managed unsubscribe Worker**.
+SQLite holds the audience and suppression records. The SES adapter, Worker and feedback integration are
+planned work. The next milestone is an offline fixture run covering selection, opt-out and exclusion
+from the next batch. [Roadmap](../TODO.md#sending)
+
+The commands, configuration and per-delivery provider lists below describe the existing Brevo
+implementation. Brevo is retired from rollout planning.
 Design review: [R8](../agent-team/briefs/R8-review-sending.md) (Fable 5.2, 2026-11-28, adopted).
+Related — [Outreach segmentation](../outreach/segmentation.md) · [Campaign compliance checklist](../outreach/compliance-checklist.md) · [Sending platform selection](../outreach/platform-selection.md).
 
 Contract: `Sender` in [`scripts/lib/types.ts`](../../scripts/lib/types.ts). Tables:
 [`schema/migrations/0004_campaigns.sql`](../../schema/migrations/0004_campaigns.sql).

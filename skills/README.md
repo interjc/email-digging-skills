@@ -14,9 +14,11 @@ Each pipeline step is packaged as a vendor-neutral agent skill backed by a CLI s
 8. [`export-to-provider`](export-to-provider/SKILL.md) — Writes a local dry-run subscriber CSV under `workspace/output/exports/` for a configured provider (Listmonk in Phase 1) and logs `sync_log`.
 9. [`send-campaign`](send-campaign/SKILL.md) — Plans, tests, sends and reconciles approved campaign batches through a configured Sender.
 
+Before campaign planning or an export for mailing, run [`outreach-compliance`](outreach-compliance/SKILL.md) using the [outreach guides](../docs/outreach/segmentation.md).
+
 ## Agent discovery
 
-- **Claude Code & Codex**: `.claude/skills` and `.agents/skills` in the repository root are symlinks to `../skills`, so both tools discover all eight skills automatically.
+- **Claude Code & Codex**: `.claude/skills` and `.agents/skills` in the repository root are symlinks to `../skills`, so both tools discover the skills automatically.
 - **Other agents**: point the agent at [`AGENTS.md`](../AGENTS.md) (`CLAUDE.md` also points there) and the `SKILL.md` files in this directory. Every skill uses plain `node` / `pnpm` commands with no vendor-specific tool dependencies.
 
 ## Adding a new skill

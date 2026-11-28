@@ -11,10 +11,13 @@ Planned work that is not scheduled yet. In-flight work is on the team board
 
 ## Sending
 
-- First live Brevo send: verify the items in `providers/brevo/README.md` ("not yet checked against a live
-  account") on a test campaign, then record the results there.
+- Build and exercise the SES Tokyo delivery path locally with synthetic fixtures and a mocked SES adapter.
+- Add a self-managed unsubscribe Worker for the visible footer link and RFC 8058 one-click POST.
+  Persist opt-outs durably, reconcile them into SQLite, and verify that retries are harmless and the
+  next batch excludes the recipient. A GET from a link scanner must leave the subscription intact.
+- Reconcile SES hard bounces and complaints into local suppressions. Exercise delayed and duplicate
+  events and block subsequent batches when suppression sync fails. See the [platform audit](outreach/platform-selection.md).
 - Quiet-hours scheduling through the provider (today `send` refuses during quiet hours).
-- Amazon SES or another `Sender` once Brevo has run live.
 
 ## Data quality
 

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Outreach planning**. Audience segmentation, a campaign compliance checklist and skill, and a platform risk audit for the planned SES Tokyo and unsubscribe Worker integration.
 - **Campaign drafts and local previews**. `send init` creates a campaign from templates, and `send preview` renders HTML and text with sample personalization before planning or sending a test.
 - **`init-workspace` skill and CLI** (`scripts/init-workspace.ts`): verifies Node.js (`>= 22.18`), `pnpm` dependencies, and DuckDB extensions (`excel`, `sqlite`, optional `encodings`), enforces the Git-ignore workspace safety guard (including symlinked paths and non-repository worktrees), initializes workspace directories, copies `config.example.yaml` and `.env.example`, generates `MASK_HMAC_KEY`, applies SQLite migrations, configures `.githooks`, and supports `--demo` to run the full pipeline on synthetic fixtures under `workspace/.demo/`.
 - **`add-source` skill and CLI** (`scripts/add-source.ts`): creates or probes `workspace/resources/<name>/`, reads CSV, TSV/TXT, XLSX, JSON/JSONL, and SQLite (`.db`/`.sqlite`/`.sqlite3`) files, detects text encodings and column mappings (`email`, `name`, `created_at`, `last_seen_at`, `locale`, `consent`), flags suspected duplicate files regardless of column or row order, ignores subdirectories, prints masked sample values, and writes `meta.md` (or `meta.draft.md` without overwriting an existing `meta.md`).

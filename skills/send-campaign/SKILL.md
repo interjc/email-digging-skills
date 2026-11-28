@@ -13,17 +13,27 @@ steps, recipient outcomes and suppressions.
 
 ## Preconditions
 
+For the planned SES Tokyo and unsubscribe Worker integration, use `init` and `preview` for local preparation. The existing delivery commands target the Brevo adapter. [Sending roadmap](../../docs/TODO.md#sending)
+
 - Use an initialized, git-ignored workspace. Merge changes to overrides before planning.
+- Run [outreach-compliance](../outreach-compliance/SKILL.md) before `send plan`.
 - Configure sender and test recipient aliases in the ignored `config.yaml`.
   See the [sending design](../../docs/design/sending.md).
 - Follow the [consent policy](../../docs/consent-policy.md). A loose-list campaign
   needs a reason rendered in the HTML and a completed, unhalted strict campaign.
 
-## Commands
+## Local campaign preparation
 
 ```sh
 node scripts/send.ts init <id> [--list strict|not_blocked] [--sender <alias>]
 node scripts/send.ts preview <id> [--name <sample>]
+```
+
+Edit the campaign files and use the generated preview to check the content. SES delivery support is planned.
+
+## Existing Brevo command reference
+
+```sh
 node scripts/send.ts plan <id>
 node scripts/send.ts test <id> --to <alias>[,<alias>] --confirm
 node scripts/send.ts run <id> --plan <plan-id> --confirm <next-batch-count>
@@ -39,13 +49,16 @@ All commands accept `--workspace <path>` and `--json`. Exit `0` reports success,
 `1` an operational error, and `2` a gate refusal. A plan can show preflight
 problems while still returning the masked counts and plan ID.
 
-## Reading the output
+## Reading local previews
 
 - Initialize the campaign, then edit `campaigns/<id>/campaign.md`, `content.html`
   and `content.txt`. Replace the sender name and contact or postal address in the footer.
 - Run preview to write `output/campaigns/<id>/preview.html` and `preview.txt` locally.
   Without `--name`, the preview uses each placeholder's fallback. Show the local
   preview paths and any warnings to the human. Fix any problems and run preview again.
+
+## Existing Brevo delivery workflow
+
 - Plan the audience and wait for the human's approval before you run `send test`.
   After the test, run the approved batch, check status and pull suppressions before
   the next batch. Each confirmed run checks previous batches for delivery problems
@@ -74,7 +87,7 @@ problems while still returning the masked counts and plan ID.
   Use `resolve --campaign` to record the human's decision to resume or cancel a
   halted campaign. The cumulative thresholds still apply when sending resumes.
 
-## Human decisions and where they live
+## Approvals for the Brevo commands
 
 Ask the human before every `test`, `run`, `cleanup` or `resolve`, then use the confirmation
 flag only for that approved command. Before asking, show the masked audience counts,
