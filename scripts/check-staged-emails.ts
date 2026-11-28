@@ -1,10 +1,11 @@
 import { GitScanError, scanRepository } from './lib/scan/scanner.ts';
+import { sanitizeText } from './lib/sanitize.ts';
 
 function printUsage(): void {
   process.stdout.write(
     'Usage: node scripts/check-staged-emails.ts [--all] [--json]\n' +
       '  --all   Scan all git-tracked files (git ls-files) instead of staged files\n' +
-      '  --json  Print machine-readable JSON output (masked addresses only)\n',
+      '  --json  Print machine-readable JSON output with masked addresses\n',
   );
 }
 
@@ -21,7 +22,7 @@ function main(argv: string[]): number {
       printUsage();
       return 0;
     } else {
-      process.stderr.write(`Unknown argument: ${arg}\n`);
+      process.stderr.write(`Unknown argument: ${sanitizeText(arg)}\n`);
       return 2;
     }
   }
@@ -44,7 +45,7 @@ function main(argv: string[]): number {
       return 2;
     }
     const message = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`Email scan failed: ${message}\n`);
+    process.stderr.write(`Email scan failed: ${sanitizeText(message)}\n`);
     return 2;
   }
 }

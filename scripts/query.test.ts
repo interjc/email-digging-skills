@@ -66,8 +66,8 @@ test('query CLI masks fields, aliases, embedded addresses, JSON and diagnostics'
     assert.doesNotMatch(result.stdout, /Alice Example|010-0000-1212|Sample Street/);
     const row = JSON.parse(result.stdout).rows[0];
     assert.equal(row.alias, 'A***');
-    assert.equal(row.free_text, 'copy a***@e***e.com here');
-    assert.equal(row['h***@e***e.jp'], 'h***@e***e.org');
+    assert.equal(row.free_text, 'c***');
+    assert.equal(row['h***@e***e.jp'], 'h***');
     assert.equal(row.raw_fields['電話'], '***-****-**12');
     assert.equal(row.raw_fields['地址'], 'Sa***');
     assert.equal(row.evidence.value, 'A***');

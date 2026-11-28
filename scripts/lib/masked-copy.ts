@@ -32,6 +32,7 @@ const COLUMNS = {
 };
 type Table = keyof typeof COLUMNS;
 type Row = Record<string, SQLOutputValue>;
+type FileAlias = (source: string, file: string) => string;
 const R3_CONSENT = makeConsentMatcher();
 
 function parseJson(value: SQLOutputValue | undefined): unknown {
@@ -52,8 +53,32 @@ function jsonStrings(value: SQLOutputValue | undefined): string[] {
   return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
 }
 
+/** Include historical files and files known only from contact, consent or rejection records. */
+function sourceFileAliases(db: DatabaseSync): FileAlias {
+  const sources = new Map<string, Map<string, string>>();
+  for (const row of db.prepare(`
+    SELECT source, file FROM imports
+    UNION
+    SELECT source, file FROM rejected_rows
+    UNION
+    SELECT cs.source, f.value FROM contact_sources cs, json_each(cs.files) f WHERE f.type = 'text'
+    UNION
+    SELECT source, json_extract(evidence, '$.file') FROM consents WHERE json_type(evidence, '$.file') = 'text'
+    ORDER BY source, file`).iterate()) {
+    const source = String(row.source);
+    const file = String(row.file);
+    const aliases = group(sources, source, () => new Map<string, string>());
+    aliases.set(file, `${sanitizeText(source)}/file-${aliases.size + 1}${sanitizeText(path.extname(file))}`);
+  }
+  return (source, file) => {
+    const alias = sources.get(source)?.get(file);
+    if (alias === undefined) throw new Error('Cannot mask the database: a source file has no alias.');
+    return alias;
+  };
+}
+
 function maskedCopyRow(
-  table: Table, row: Row, pseudonym: (email: string) => string, keepDomain: boolean,
+  table: Table, row: Row, pseudonym: (email: string) => string, keepDomain: boolean, fileAlias: FileAlias,
 ): Row {
   function rawEmails(raw: unknown): string {
     if (typeof raw !== 'string') return '';
@@ -90,7 +115,7 @@ function maskedCopyRow(
         rawFields.set(label, value === null ? null : rawEmails(value));
       }
       result.raw_fields = JSON.stringify(Object.fromEntries(rawFields));
-      result.files = JSON.stringify(jsonStrings(row.files).map(sanitizeText));
+      result.files = JSON.stringify(jsonStrings(row.files).map((file) => fileAlias(String(row.source), file)));
       break;
     }
     case 'consents':
@@ -98,7 +123,8 @@ function maskedCopyRow(
       if (row.evidence !== null) {
         result.evidence = JSON.stringify(Object.fromEntries(Object.entries(jsonObject(row.evidence)).map(([key, value]) => {
           let safe: unknown = '';
-          if ((key === 'column' || key === 'file') && typeof value === 'string') safe = sanitizeText(value);
+          if (key === 'column' && typeof value === 'string') safe = sanitizeText(value);
+          if (key === 'file' && typeof value === 'string') safe = fileAlias(String(row.source), value);
           if (key === 'row_number' && typeof value === 'number') safe = value;
           if (key === 'override' && (value === 'granted' || value === 'denied' || value === 'unknown')) safe = value;
           if (key === 'value' && typeof value === 'string' && R3_CONSENT(value) !== 'unknown') safe = value;
@@ -119,11 +145,13 @@ function maskedCopyRow(
       fields('id', 'command', 'started_at', 'finished_at', 'status');
       break;
     case 'rejected_rows':
-      fields('id', 'run_id', 'source', 'file', 'row_number', 'reason');
+      fields('id', 'run_id', 'source', 'row_number', 'reason');
+      result.file = fileAlias(String(row.source), String(row.file));
       result.raw_value = row.raw_value === null ? null : `<redacted len=${Array.from(String(row.raw_value)).length}>`;
       break;
     case 'imports':
-      fields('id', 'run_id', 'source', 'file', 'sha256', 'encoding', 'rows_read', 'imported_at');
+      fields('id', 'run_id', 'source', 'sha256', 'encoding', 'rows_read', 'imported_at');
+      result.file = fileAlias(String(row.source), String(row.file));
       break;
     case 'sync_log':
       fields('id', 'provider', 'direction', 'dry_run', 'started_at', 'finished_at', 'status');
@@ -215,7 +243,7 @@ function describe(bin: Bucket) {
 }
 
 /** Each source's latest batch is its current file list, including empty files and D23 retained sources. */
-export function buildShape(db: DatabaseSync) {
+export function buildShape(db: DatabaseSync, fileAlias = sourceFileAliases(db)) {
   type FileBucket = Bucket & { runId: string | null; rows_read: number | null; encoding: string | null };
   const sources = new Map<string, Bucket & { files: Map<string, FileBucket> }>();
   const source = (key: SQLOutputValue | undefined) => group(sources, String(key), () => ({ ...bucket(), files: new Map() }));
@@ -288,8 +316,8 @@ export function buildShape(db: DatabaseSync) {
   return {
     note: 'Each source uses its latest imported file batch. File null rates use only representatives from that file (field_contacts). File statuses and flags count contacts whose recorded membership is limited to that source and file.',
     sources: Array.from(sources, ([name, bin]) => {
-      const files = Array.from(bin.files, ([name, entry]) => ({
-        file: sanitizeText(name), encoding: entry.encoding, rows_read: entry.rows_read, ...describe(entry),
+      const files = Array.from(bin.files, ([file, entry]) => ({
+        file: fileAlias(name, file), encoding: entry.encoding, rows_read: entry.rows_read, ...describe(entry),
       }));
       return {
         source: sanitizeText(name),
@@ -333,6 +361,7 @@ export function writeMaskedCopy(
         if ([source, target].some((db) => JSON.stringify(tableNames(db)) !== JSON.stringify([...tables].sort()))) {
           throw new Error('The masked copy does not support all tables in this schema.');
         }
+        const fileAlias = sourceFileAliases(source);
         const updateVersion = target.prepare('UPDATE schema_migrations SET applied_at = ? WHERE version = ?');
         target.exec('BEGIN');
         for (const table of tables) {
@@ -349,14 +378,14 @@ export function writeMaskedCopy(
             if (table === 'schema_migrations') {
               updateVersion.run(sanitizeText(String(row.applied_at)), row.version ?? null);
             } else {
-              const masked = maskedCopyRow(table, row, pseudonym, opts.keepDomain);
+              const masked = maskedCopyRow(table, row, pseudonym, opts.keepDomain, fileAlias);
               insert.run(...fields.map((key) => masked[key] ?? null));
             }
             count++;
           }
           rows[table] = count;
         }
-        if (opts.shape) shape = buildShape(source);
+        if (opts.shape) shape = buildShape(source, fileAlias);
         target.exec('COMMIT');
         source.exec('COMMIT');
       } finally {

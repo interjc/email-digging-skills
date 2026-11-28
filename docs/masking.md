@@ -30,8 +30,9 @@ in the field name:
 
 Reports are masked by default. This includes invalid sample values, typo suspects and
 their suggestions in both Markdown and JSON. Treat reports as local files even when the
-samples are masked. Do not print raw columns or free text just because the dispatcher
-does not recognize the field name.
+samples are masked. Local reports and command output keep maintainer-chosen file names
+as written, with address-like parts masked. Do not print raw columns or free text just
+because the dispatcher does not recognize the field name.
 
 ## Masked exports
 
@@ -56,6 +57,11 @@ affiliations. Review the export before sharing.
 
 Phase 1 blanks these fields (the column stays, values become empty) instead of inventing
 synthetic values; the null rate of the original column is reported alongside.
+
+The masked SQLite copy and its optional shape report retain source names and replace
+source file names with `<source name>/file-<n><original extension>`. Numbering starts
+at 1 for each source and follows the sorted paths of that source's distinct files,
+including historical file references.
 
 ## Synthetic fixtures
 

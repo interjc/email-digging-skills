@@ -143,6 +143,7 @@ export async function buildReport(stage: SourceStageResult[], merge: MergeStats 
     warnings: opts.warnings ?? [],
     errors: opts.errors ?? [],
   };
+  // Keep maintainer-chosen file names in local reports, masking address-like substrings.
   return sanitizeDeep(report);
 }
 

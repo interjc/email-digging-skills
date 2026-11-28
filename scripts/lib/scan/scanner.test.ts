@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -21,9 +21,10 @@ function initTempGitRepo(): string {
   return dir;
 }
 
-function runCli(args: string[], cwd: string): { status: number | null; stdout: string; stderr: string } {
+function runCli(args: string[], cwd: string, env = process.env): { status: number | null; stdout: string; stderr: string } {
   const res = spawnSync(process.execPath, [CLI_PATH, ...args], {
     cwd,
+    env,
     encoding: 'utf8',
   });
   return { status: res.status, stdout: res.stdout, stderr: res.stderr };
@@ -196,6 +197,45 @@ describe('check-staged-emails CLI in temporary git repositories', () => {
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
+  });
+
+  it('scans staged type changes and masks finding paths in both output formats', (t) => {
+    const repo = initTempGitRepo();
+    t.after(() => rmSync(repo, { recursive: true, force: true }));
+    const subdir = 'some exports';
+    const file = join(subdir, '(owner＠example.org).txt');
+    const target = join(repo, file);
+    mkdirSync(join(repo, subdir));
+    writeFileSync(target, 'owner@example.org');
+    execFileSync('git', ['add', '--', file], { cwd: repo });
+    execFileSync('git', ['commit', '-q', '-m', 'add fixture'], { cwd: repo });
+
+    unlinkSync(target);
+    symlinkSync(makeAddr('alice', 'fixture', 'localhost'), target);
+    execFileSync('git', ['add', '--', file], { cwd: repo });
+
+    const safePath = 'some exports/(o***@e***e.org).txt';
+    const plain = runCli([], repo);
+    assert.equal(plain.status, 1);
+    assert.equal(plain.stdout.trim(), `${safePath}:1: a***@f***e.localhost`);
+    const json = runCli(['--json'], repo);
+    assert.equal(json.status, 1);
+    assert.deepEqual(JSON.parse(json.stdout).findings, [
+      { file: safePath, line: 1, masked: 'a***@f***e.localhost' },
+    ]);
+  });
+
+  it('masks address-like text in CLI and Git diagnostics', (t) => {
+    const repo = initTempGitRepo();
+    t.after(() => rmSync(repo, { recursive: true, force: true }));
+    const unknown = runCli(['--owner@example.org'], repo);
+    assert.equal(unknown.status, 2);
+    assert.equal(unknown.stderr.trim(), 'Unknown argument: -***@e***e.org');
+
+    const error = runCli([], repo, { ...process.env, GIT_DIR: '(owner@example.org)' });
+    assert.equal(error.status, 2);
+    assert.match(error.stderr, /o\*\*\*@e\*\*\*e\.org/);
+    assert.doesNotMatch(error.stderr, /owner@example\.org/);
   });
 
   it('skips lines containing email-scan:allow while flagging other lines', () => {

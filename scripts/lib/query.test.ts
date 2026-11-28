@@ -159,6 +159,49 @@ test('R5-1 (D33): masking is fail-closed: computed columns and consent evidence 
   }
 });
 
+test('R10-9: text containing an address and text in compound results stay masked', () => {
+  const db = openDb(':memory:');
+  try {
+    migrate(db, migrations);
+    db.exec(`
+      INSERT INTO contacts (id, email, email_domain, name, email_status, created_at, updated_at)
+      VALUES (1, 'taro@example.com', 'example.com', 'Taro Yamada <taro@example.com>', 'valid', '2026', '2026');
+      CREATE VIEW "mixed names" AS
+        SELECT name AS value FROM contacts UNION ALL SELECT email_status FROM contacts;
+      CREATE VIEW outer_names AS SELECT * FROM "mixed names";
+    `);
+    const rows = (sql: string) => {
+      const result = executeQuery(db, { sql }, 50);
+      assert.ok('rows' in result);
+      return result.rows;
+    };
+    assert.deepEqual(rows("SELECT name, 'Follow up with taro@example.com' AS note FROM contacts"),
+      [{ name: 'T***', note: 'F***' }]);
+    for (const sql of [
+      'SELECT email_status AS value FROM contacts UNION SELECT name FROM contacts',
+      'WITH mixed AS (SELECT name AS value FROM contacts UNION/**/ALL SELECT email_status FROM contacts) SELECT value FROM mixed ORDER BY value',
+      'SELECT value FROM outer_names ORDER BY value',
+    ]) {
+      assert.deepEqual(rows(sql), [{ value: 'T***' }, { value: 'v***' }], sql);
+    }
+    for (const sql of [
+      "SELECT email_status AS value FROM contacts INTERSECT SELECT 'valid'",
+      "SELECT email_status AS value FROM contacts EXCEPT SELECT 'unused'",
+    ]) {
+      assert.deepEqual(rows(sql), [{ value: 'v***' }], sql);
+    }
+    assert.deepEqual(rows("SELECT email_status AS \"UNION\" FROM contacts WHERE 'INTERSECT' <> 'EXCEPT' /* UNION */"),
+      [{ UNION: 'valid' }]);
+    assert.deepEqual(rows(`
+      WITH other(value) AS (VALUES ('unlisted'))
+      SELECT value, contacts.email_status FROM (SELECT name AS value, email_status FROM contacts) AS contacts FULL JOIN other USING (value)
+      ORDER BY value
+    `), [{ value: 'T***', email_status: 'v***' }, { value: 'u***', email_status: null }]);
+  } finally {
+    db.close();
+  }
+});
+
 test('D36: raw_fields keys named file/column are masked; _merged_rows metadata passes, its fields are masked', () => {
   const db = openDb(':memory:');
   try {

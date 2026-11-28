@@ -85,9 +85,9 @@ test('R5-6: shape uses current imports and attributes fields only to the represe
     assert.equal(active?.rows_read, 5);
     assert.deepEqual(active?.encodings, ['utf-8']);
     assert.deepEqual(active?.files.map((file) => [file.file, file.rows_read, file.represented_contacts, file.null_rates, file.reject_reasons]), [
-      ['a.csv', 3, 2, { A: 1 }, { invalid_syntax: 1 }],
-      ['b.csv', 2, 2, { B: 0.5, Shared: 1 }, {}],
-      ['empty.csv', 0, 0, {}, {}],
+      ['active/file-1.csv', 3, 2, { A: 1 }, { invalid_syntax: 1 }],
+      ['active/file-2.csv', 2, 2, { B: 0.5, Shared: 1 }, {}],
+      ['active/file-3.csv', 0, 0, {}, {}],
     ]);
     assert.deepEqual(active?.files.map((file) => [file.field_contacts, file.statuses, file.flags]), [
       [1, { valid: 1 }, {}], [2, { valid: 1 }, {}], [0, {}, {}],
@@ -185,6 +185,56 @@ test('masked copy is deterministic, preserves constraints, and never copies raw 
   assert.doesNotMatch(fs.readFileSync(hashed.masked_db).toString('utf8'), /example\.(com|con|org)/);
   copyHashed.close();
   assert.deepEqual(fs.readFileSync(layout.dbPath), originals, 'main database is untouched');
+});
+
+test('R10-10: masked artifacts consistently alias distinct source file paths', (t) => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'mask-file-aliases-'));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const layout = workspaceLayout(ws);
+  for (const dir of layoutDirs(layout)) fs.mkdirSync(dir, { recursive: true });
+  const source = openDb(layout.dbPath);
+  try {
+    migrate(source, migrations);
+    source.exec(`
+      INSERT INTO sources (name, kind, priority, updated_at) VALUES
+        ('first', 'other', 1, '2026'), ('second', 'other', 2, '2026');
+      INSERT INTO runs (id, command, started_at, status) VALUES
+        ('old', 'clean-and-merge', '2025', 'ok'), ('new', 'clean-and-merge', '2026', 'ok');
+      INSERT INTO imports (run_id, source, file, sha256, encoding, rows_read, imported_at) VALUES
+        ('old', 'first', 'history/archive.XLSX', 'hash', 'n/a', 0, '2025'),
+        ('new', 'first', 'z-private.csv', 'hash', 'utf-8', 1, '2026'),
+        ('new', 'second', 'z-private.csv', 'hash', 'utf-8', 1, '2026');
+      INSERT INTO contacts (id, email, email_domain, email_status, created_at, updated_at) VALUES
+        (1, 'one@example.com', 'example.com', 'valid', '2026', '2026');
+      INSERT INTO contact_sources (contact_id, source, raw_email, files) VALUES
+        (1, 'first', 'one@example.com', '["z-private.csv","m-(owner@example.org).json"]');
+      INSERT INTO consents (contact_id, source, status, evidence) VALUES
+        (1, 'first', 'granted', '{"file":"o-evidence.sqlite","value":"yes"}'),
+        (1, 'second', 'denied', '{"file":"z-private.csv","value":"no"}');
+      INSERT INTO rejected_rows (run_id, source, file, row_number, reason) VALUES
+        ('new', 'first', 'r-rejected.tsv', 1, 'empty'),
+        ('new', 'first', 'z-private.csv', 2, 'empty');
+    `);
+  } finally {
+    source.close();
+  }
+  const result = writeMaskedCopy(layout, migrations, { key: 'fixture-mask-key', keepDomain: false, shape: true });
+  const copy = openDb(result.masked_db, { readonly: true });
+  try {
+    const files = (sql: string) => copy.prepare(sql).all().map((row) => row.file);
+    assert.deepEqual(files('SELECT file FROM imports ORDER BY id'),
+      ['first/file-1.XLSX', 'first/file-5.csv', 'second/file-1.csv']);
+    assert.deepEqual(files('SELECT file FROM rejected_rows ORDER BY id'), ['first/file-4.tsv', 'first/file-5.csv']);
+    assert.deepEqual(files("SELECT json_extract(evidence, '$.file') AS file FROM consents ORDER BY source"),
+      ['first/file-3.sqlite', 'second/file-1.csv']);
+    assert.deepEqual(JSON.parse(String(copy.prepare('SELECT files FROM contact_sources').get()?.files)),
+      ['first/file-5.csv', 'first/file-2.json']);
+  } finally {
+    copy.close();
+  }
+  const shape = JSON.parse(fs.readFileSync(result.shape_file!, 'utf8'));
+  assert.deepEqual(shape.sources.map((source: { source: string; files: [{ file: string }] }) => [source.source, source.files[0].file]),
+    [['first', 'first/file-5.csv'], ['second', 'second/file-1.csv']]);
 });
 
 test('campaign copy pseudonymizes recipients and strips notes and journals while keeping reconciliation dates', (t) => {

@@ -98,15 +98,20 @@ test('report: dry run has no merge section but staged totals and the priority or
   assert.deepEqual(unmaskedAddresses(md), []);
 });
 
-test('report: auto-detected encodings list every candidate; headers and errors are sanitized', async () => {
-  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 't7-enc-')), 'shop-x');
+test('report: auto-detected encodings list every candidate; filenames, headers and errors are sanitized', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 't7-enc-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, 'shop-x');
+  const file = '(owner＠example.org).csv';
+  const maskedFile = '(o***@e***e.org).csv';
   // cp932 without BOM, header row includes an address-looking column name
-  writeFile(dir, 'a.csv', SJIS.mailAddress, ',', SJIS.shimei, ',owner@example.com\ntaro@example.jp,', SJIS.takaTall, ',x\n');
+  writeFile(dir, file, SJIS.mailAddress, ',', SJIS.shimei, ',owner@example.com\ntaro@example.jp,', SJIS.takaTall, ',x\ninvalid,,x\n');
   const meta: SourceMeta = {
-    source: 'shop-x', kind: 'other', label: null, files: [{ name: 'a.csv', encoding: 'auto', header_row: 1 }],
+    source: 'shop-x', kind: 'other', label: null, files: [{ name: file, encoding: 'auto', header_row: 1 }],
     columns: {}, consent_basis: 'unknown', exported_at: null, dir,
   };
-  const staging = fs.mkdtempSync(path.join(os.tmpdir(), 't7-enc-st-'));
+  const staging = path.join(root, 'staging');
+  fs.mkdirSync(staging);
   const result = await stageSource(meta, { stagingDir: staging, overrides: { typo: [], suppressions: [], consents: [], exclude: [] } });
   const enc = autoEncodings([result], [meta]);
   assert.equal(enc.length, 1);
@@ -115,11 +120,18 @@ test('report: auto-detected encodings list every candidate; headers and errors a
   assert.ok(enc[0]?.candidates.includes('cp932'));
 
   const report = await buildReport([result], null, { runId: 'e1', generatedAt: 'now', status: 'failed', metas: [meta], errors: ['shop-y: no email column found. Headers seen: "boss@example.org"'] });
-  const md = renderMarkdown(report);
+  const paths = writeReport(report, path.join(root, 'reports'));
+  const md = fs.readFileSync(paths.md, 'utf8');
+  const json = fs.readFileSync(paths.json, 'utf8');
+  assert.equal(report.stage[0]?.files[0]?.file, maskedFile);
+  assert.equal(report.samples.auto_encodings[0]?.file, maskedFile);
+  assert.equal(report.samples.invalid[0]?.file, maskedFile);
+  assert.ok(md.includes(maskedFile));
+  assert.ok(json.includes(maskedFile));
   assert.ok(md.includes('## Errors'));
   assert.ok(md.includes('b***@e***e.org'));
   assert.deepEqual(unmaskedAddresses(md), []);
-  assert.deepEqual(unmaskedAddresses(JSON.stringify(report)), []);
+  assert.deepEqual(unmaskedAddresses(json), []);
 });
 
 test('report files stay inside the workspace: symlinked targets are replaced, an outside reports dir is refused', () => {

@@ -3,6 +3,7 @@ import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { maskEmail } from '../mask.ts';
+import { sanitizeText } from '../sanitize.ts';
 import { isZipBuffer, readZipEntries } from './zip.ts';
 
 export interface EmailFinding {
@@ -20,7 +21,7 @@ export interface ScanResult {
 
 export class GitScanError extends Error {
   constructor(message: string) {
-    super(message);
+    super(sanitizeText(message));
     this.name = 'GitScanError';
   }
 }
@@ -502,7 +503,7 @@ export function scanRepository(opts?: { all?: boolean; cwd?: string }): ScanResu
       ? splitNullDelimited(runGitBuffer(['ls-files', '-z'], repoRoot))
       : splitNullDelimited(
           runGitBuffer(
-            ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'],
+            ['diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z'],
             repoRoot,
           ),
         );
@@ -530,7 +531,8 @@ export function scanRepository(opts?: { all?: boolean; cwd?: string }): ScanResu
     }
 
     filesScanned += 1;
-    findings.push(...scanBuffer(content, relPath));
+    const file = relPath.split('/').map(sanitizeText).join('/');
+    for (const finding of scanBuffer(content, relPath)) findings.push({ ...finding, file });
   }
 
   return {

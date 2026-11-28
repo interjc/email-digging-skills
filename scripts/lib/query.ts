@@ -137,17 +137,18 @@ export function presetQuery(name: string, opts: { source?: string; notIn?: strin
 }
 
 const TRIVIA = /^(?:[\s\uFEFF]+|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))*/u;
-const SQL_TOKEN = /^\s*(?:--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[\p{L}_][\p{L}\p{N}_$]*|.)/su;
+const SQL_TOKEN = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|\uFEFF|[a-zA-Z_\u0080-\u{10ffff}][a-zA-Z0-9_$\u0080-\u{10ffff}]*|[^\s]/gu;
+
+function* sqlTokens(sql: string): Generator<string, void> {
+  for (const [token] of sql.matchAll(SQL_TOKEN)) {
+    if (token !== '\uFEFF' && !token.startsWith('--') && !token.startsWith('/*')) yield token;
+  }
+}
 
 /** Check the operation after the CTE list; SQLite also accepts WITH followed by a write. */
 function startsWithSelect(sql: string): boolean {
-  let rest = sql;
-  function next(): string {
-    rest = rest.slice(rest.match(TRIVIA)?.[0].length ?? 0);
-    const token = rest.match(SQL_TOKEN)?.[0] ?? '';
-    rest = rest.slice(token.length);
-    return token.toUpperCase();
-  }
+  const tokens = sqlTokens(sql);
+  const next = () => tokens.next().value?.toUpperCase() ?? '';
   function skipGroup(): boolean {
     let depth = 1;
     while (depth > 0) {
@@ -184,6 +185,46 @@ function startsWithSelect(sql: string): boolean {
   return false;
 }
 
+/** SQLite can report a single origin for a compound result, including when it comes through a view. */
+function hasAmbiguousOrigins(db: DatabaseSync, sql: string): boolean {
+  const views = new Map<string, string>();
+  for (const row of db.prepare(`
+    SELECT name, sql FROM main.sqlite_schema WHERE type = 'view'
+    UNION ALL
+    SELECT name, sql FROM temp.sqlite_schema WHERE type = 'view'`).iterate()) {
+    // A temp view can shadow a main view. Check both definitions when a name is shared.
+    const name = String(row.name).toLowerCase();
+    views.set(name, `${views.get(name) ?? ''}\n${row.sql}`);
+  }
+  const visited = new Set<string>();
+  function check(statement: string): boolean {
+    const joinModifiers = new Set<string>();
+    for (const token of sqlTokens(statement)) {
+      const word = token.toUpperCase();
+      if (word === 'UNION' || word === 'INTERSECT' || word === 'EXCEPT') return true;
+      if (/^(LEFT|RIGHT|FULL|OUTER|INNER|CROSS|NATURAL)$/.test(word)) {
+        joinModifiers.add(word);
+      } else {
+        // FULL JOIN can coalesce both sides of a USING column. SQLite also accepts LEFT RIGHT JOIN.
+        if (word === 'JOIN' && (joinModifiers.has('FULL') || (joinModifiers.has('LEFT') && joinModifiers.has('RIGHT')))) return true;
+        joinModifiers.clear();
+      }
+      // Quoted identifiers can refer to views. Single-quoted tokens can also name a table in SQLite.
+      const quote = token[0];
+      const name = (quote === '[' ? token.slice(1, -1) :
+        quote === '"' || quote === "'" || quote === '`'
+          ? token.slice(1, -1).replaceAll(quote + quote, quote) : token).toLowerCase();
+      const definition = views.get(name);
+      if (definition !== undefined && !visited.has(name)) {
+        visited.add(name);
+        if (check(definition)) return true;
+      }
+    }
+    return false;
+  }
+  return check(sql);
+}
+
 export function prepareReadOnly(db: DatabaseSync, sql: string): StatementSync {
   const refused = () => new Error('query is read-only; provide one SELECT or WITH … SELECT statement');
   if (sql.includes('\0') || !startsWithSelect(sql)) throw refused();
@@ -194,10 +235,8 @@ export function prepareReadOnly(db: DatabaseSync, sql: string): StatementSync {
   return statement;
 }
 
-// D33: masking is fail-closed. A text value passes (address-sanitized only) when SQLite traces its output
-// column to a column known to hold no personal data, or a preset declares the column safe. Known personal
-// columns get their field mask; everything else (computed expressions, unknown columns, JSON payloads)
-// is masked as free text. Numbers and NULL pass.
+// D33: masking is fail-closed. Trust known origins only when the query has no ambiguous origins.
+// Presets may declare safe outputs explicitly. Numbers and NULL pass.
 const SAFE_COLUMNS = new Set([
   'schema_migrations.version', 'schema_migrations.applied_at',
   'sources.name', 'sources.kind', 'sources.label', 'sources.consent_basis', 'sources.counts_as_opt_in',
@@ -242,17 +281,16 @@ export interface ColumnOrigin { table: string | null; column: string | null }
 
 /** Free text of unknown meaning: addresses masked, then only the first character kept. */
 export function maskFreeText(value: string): string {
-  const sanitized = sanitizeText(value);
-  if (sanitized !== value) return sanitized;
-  return maskName(value) || '***';
+  return maskName(sanitizeText(value)) || '***';
 }
 
 /** A leaf inside a JSON payload, labelled by its key (or the column named next to it). */
 function redactLeaf(label: string, value: unknown): unknown {
   if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') return value;
   const text = String(value);
-  const masked = maskValue(label, sanitizeText(text));
-  if (masked !== sanitizeText(text)) return sanitizeText(masked);
+  const sanitized = sanitizeText(text);
+  const masked = maskValue(label, sanitized);
+  if (masked !== sanitized) return sanitizeText(masked);
   return maskFreeText(text);
 }
 
@@ -382,6 +420,7 @@ export function executeQuery(
 
   const safe = new Set(query.safe ?? []);
   const safeJsonNames = new Set(query.safeJson ?? []);
+  const trustOrigins = !hasAmbiguousOrigins(db, stmt.sourceSQL);
   const namesUsed = new Set<string>();
   const headers = names.map((name) => {
     const safe = sanitizeText(name);
@@ -394,7 +433,7 @@ export function executeQuery(
   for (const row of stmt.iterate(...args)) {
     rows.push(Object.fromEntries(columns.map((col, i) => [
       headers[i]!,
-      redactCell(col.name, row[col.name], { table: col.table, column: col.column }, safe,
+      redactCell(col.name, row[col.name], trustOrigins ? { table: col.table, column: col.column } : null, safe,
         safeJsonNames.has(col.name)),
     ])));
     if (rows.length >= limit) break;
