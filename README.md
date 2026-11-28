@@ -22,7 +22,7 @@ Phase 1 is complete and covers:
 - Source onboarding, encoding/header probing, and duplicate-file detection (`add-source`).
 - Email normalization, multi-address cell splitting, role-address & domain-typo flagging, date & consent parsing, Parquet staging via DuckDB, transactional SQLite merge with backups, and masked Markdown/JSON reports (`clean-and-merge`).
 - Pending human-decision extraction (`review-report`), read-only masked SQL & preset queries (`query-list`), and HMAC-SHA256 pseudonymized database copies (`mask-data`).
-- The provider plugin interface (`providers/`) supports **Brevo campaign sending** and **Listmonk local CSV export**. See [the roadmap](docs/TODO.md) for Listmonk API integration, a bounce verifier, and the local web UI.
+- Local exports support filtered CSV, JSON and JSONL, plus the Listmonk CSV format. SES Tokyo with a self-managed unsubscribe Worker is the planned sending path. [Roadmap](docs/TODO.md#sending)
 
 ## Requirements
 
@@ -91,7 +91,8 @@ Every step is documented as an agent skill in [`skills/`](skills/README.md) and 
 | 5 | [`query-list`](skills/query-list/SKILL.md) | `node scripts/query.ts --preset <name>` / `--sql "<SELECT …>"` | Runs read-only masked queries (`sources`, `overlap`, `only-in`, `sendable`, `domains`, `status`, `consent`, `orphaned`, or custom `SELECT`), with optional `--out` CSV export. |
 | 6 | [`mask-data`](skills/mask-data/SKILL.md) | `node scripts/mask-data.ts [--hash-domain] [--shape]` | Writes an HMAC-pseudonymized SQLite copy (`mail-list-masked.sqlite`) and optional `shape.json` to `workspace/output/masked/`. |
 | 7 | [`export-to-provider`](skills/export-to-provider/SKILL.md) | `node scripts/export.ts --provider listmonk` | Writes a local Listmonk dry-run CSV (`strict` list by default) to `workspace/output/exports/` and records `sync_log`. |
-| 8 | [`send-campaign`](skills/send-campaign/SKILL.md) | `node scripts/send.ts plan <id>` | Plans, tests and sends confirmed Brevo batches, checks results and pulls suppressions. |
+| 7b | [`export-list`](skills/export-list/SKILL.md) | `pnpm export-list --spec <file> --dry-run` | Preview filtered counts before exporting locally as CSV, JSON or JSONL. |
+| 8 | [`send-campaign`](skills/send-campaign/SKILL.md) | `node scripts/send.ts preview <id>` | Preview campaign content locally. The existing delivery commands use the Brevo adapter. |
 
 Detailed specifications live in [`docs/`](docs/README.md):
 - [Database schema & views](docs/schema.md)

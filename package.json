@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit -p .",
     "test": "node --test --experimental-test-isolation=none \"scripts/**/*.test.ts\" \"providers/**/*.test.ts\"",
     "check:emails": "node scripts/check-staged-emails.ts",
-    "init-workspace": "node scripts/init-workspace.ts"
+    "init-workspace": "node scripts/init-workspace.ts",
+    "export-list": "node scripts/export-list.ts"
   },
   "dependencies": {
     "@duckdb/node-api": "2.0.1-r.1",

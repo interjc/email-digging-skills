@@ -108,22 +108,14 @@ write or send: the agent asks before `send test`, `send run` and `send cleanup`,
 refuse without their confirmation flags. Follow the
 [workspace sharing boundary](masking.md#workspace-and-sharing).
 
-## Sending to the loose list
+## Choosing a list for outreach
 
-A campaign on `strict` sends only to addresses with positive consent. A campaign on `not_blocked`
-also reaches addresses without it (for example contacts of a transactional source that the
-maintainer decided to treat as interested in offers). That is the maintainer's decision, recorded
-in their workspace, and the tool adds these safeguards:
-
-- a `reason` in the campaign, rendered in the mail, that says why the recipient gets it; use one
-  campaign per source group so the line is true for every recipient;
-- no `not_blocked` campaign before one `strict` campaign has completed without a halt;
-- small first batches and halt thresholds (see the sending design);
-- suppressions, denials and typo suspects are always excluded, whatever the list.
-
-Many sending providers require explicit consent for marketing mail in their terms (Brevo's help
-says so). Sending to addresses without it risks the provider account as well as the legal rules
-above. This is not legal advice.
+Run the local outreach review before planning a campaign or exporting a list meant for mailing.
+For the planned SES Tokyo path, select `strict` and check that the recorded opt-in covers this
+sender and these messages. Use `not_blocked` to review other segments locally. A purchase,
+registration or product account alone does not establish marketing consent. Record a deliberate
+opt-in with evidence and merge it before including that contact in the SES audience.
+[Segment rules](outreach/segmentation.md) · [Review checklist](outreach/compliance-checklist.md)
 
 Open: the paid verification service is not chosen yet. Sending addresses to a verifier is an
 external transfer: it needs explicit human approval each time, like a provider push.

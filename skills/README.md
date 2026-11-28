@@ -14,6 +14,8 @@ Each pipeline step is packaged as a vendor-neutral agent skill backed by a CLI s
 8. [`export-to-provider`](export-to-provider/SKILL.md) — Writes a local dry-run subscriber CSV under `workspace/output/exports/` for a configured provider (Listmonk in Phase 1) and logs `sync_log`.
 9. [`send-campaign`](send-campaign/SKILL.md) — Plans, tests, sends and reconciles approved campaign batches through a configured Sender.
 
+For filtered CSV, JSON or JSONL contact exports, use [`export-list`](export-list/SKILL.md). Preview the filter counts before writing the file.
+
 Before campaign planning or an export for mailing, run [`outreach-compliance`](outreach-compliance/SKILL.md) using the [outreach guides](../docs/outreach/segmentation.md).
 
 ## Agent discovery

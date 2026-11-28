@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Filtered local exports**. `export-list` previews a selection and writes CSV, JSON or JSONL with a metadata sidecar.
 - **Outreach planning**. Audience segmentation, a campaign compliance checklist and skill, and a platform risk audit for the planned SES Tokyo and unsubscribe Worker integration.
 - **Campaign drafts and local previews**. `send init` creates a campaign from templates, and `send preview` renders HTML and text with sample personalization before planning or sending a test.
 - **`init-workspace` skill and CLI** (`scripts/init-workspace.ts`): verifies Node.js (`>= 22.18`), `pnpm` dependencies, and DuckDB extensions (`excel`, `sqlite`, optional `encodings`), enforces the Git-ignore workspace safety guard (including symlinked paths and non-repository worktrees), initializes workspace directories, copies `config.example.yaml` and `.env.example`, generates `MASK_HMAC_KEY`, applies SQLite migrations, configures `.githooks`, and supports `--demo` to run the full pipeline on synthetic fixtures under `workspace/.demo/`.
