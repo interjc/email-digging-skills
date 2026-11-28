@@ -14,6 +14,7 @@ export interface Campaign {
   id: string;
   provider: string;
   list: ProviderList;
+  senderAlias: string;
   tags: string[];
   excludeTags: string[];
   batches: number[];
@@ -137,20 +138,39 @@ export function readCampaign(workspace: string, id: string, config: PipelineConf
   const content = {
     subject: render(subject), preheader: preheader === null ? null : render(preheader),
     from: { email: fromEmail, name: from.name }, reply_to: replyTo,
-    html: render(html, true), text: plain === null ? null : render(plain, false, false),
+    // Keep the optional reason line in the draft without requiring it for a strict campaign.
+    html: render(reason === null ? html.replaceAll('<!-- <p>{{reason}}</p> -->', '') : html, true),
+    text: plain === null ? null : render(plain, false, false),
     uses_name: false, scheduled_at: null,
   };
   content.uses_name = usesName;
   const warnings: string[] = [];
   const visible = visibleHtml.replaceAll('{{reason}}', reason ?? '');
-  if (!visible.includes(from.name) || !(/<address[\s>]|mailto:|\b(?:contact|postal address)\b|〒\s*\d{3}-?\d{4}/i.test(content.html) ||
+  if (visible.includes('[Sender name]') || visible.includes('[Postal or contact address]') ||
+      !visible.includes(from.name) || !(/<address[\s>]|mailto:|\b(?:contact|postal address)\b|〒\s*\d{3}-?\d{4}/i.test(content.html) ||
       visible.includes(fromEmail))) {
     warnings.push('No sender name and contact or postal address line was detected in content.html.');
   }
   return {
-    id, provider, list, tags: tags('tags'), excludeTags: tags('exclude_tags'),
+    id, provider, list, senderAlias: alias, tags: tags('tags'), excludeTags: tags('exclude_tags'),
     batches: batches as number[], acceptUnverified: data.accept_unverified === true,
     content, contentHash: hash([subject, preheader, content.from, replyTo, reason, html, plain]), warnings,
+  };
+}
+
+export function renderPreview(content: DeliveryContent, name?: string) {
+  const sample = name?.trim();
+  const render = (value: string, html = false) => value.replace(PLACEHOLDER, (token: string, key: string) => {
+    const match = NAME.exec(key);
+    if (!match) return token;
+    const text = sample || match[1] || '';
+    return html ? escapeHtml(text) : text;
+  });
+  return {
+    subject: render(content.subject),
+    preheader: content.preheader === null ? null : render(content.preheader),
+    html: render(content.html, true),
+    text: content.text === null ? '' : render(content.text),
   };
 }
 

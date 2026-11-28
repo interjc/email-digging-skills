@@ -1,19 +1,24 @@
+import path from 'node:path';
 import { loadSender } from '../providers/index.ts';
 import { parseCliArgs, printWarnings, runCli } from './lib/cli.ts';
 import { loadConfig } from './lib/config.ts';
 import { openDb } from './lib/db.ts';
 import { loadEnv } from './lib/env.ts';
 import { PreconditionError } from './lib/errors.ts';
+import { writeFileInWorkspace } from './lib/fsafe.ts';
 import { withWorkspaceLock } from './lib/lock.ts';
-import { repoRoot, requireWorkspace } from './lib/paths.ts';
+import { maskEmail } from './lib/mask.ts';
+import { assertPathSafe, repoRoot, requireWorkspace } from './lib/paths.ts';
 import { printJson, printText } from './lib/query.ts';
-import { CAMPAIGN_ID, createTxtResolver, readCampaign } from './lib/send/campaign.ts';
+import { CAMPAIGN_ID, createTxtResolver, readCampaign, renderPreview } from './lib/send/campaign.ts';
 import type { TxtResolver } from './lib/send/campaign.ts';
 import { savedCampaign } from './lib/send/records.ts';
 import { cleanup, pullSuppressions, reconcile, resolveCampaign, resolveDelivery } from './lib/send/reconcile.ts';
 import type { Resolution } from './lib/send/reconcile.ts';
+import { scaffoldCampaign } from './lib/send/scaffold.ts';
 import { planCampaign, runCampaign, testCampaign } from './lib/send/workflow.ts';
-import type { SenderContext } from './lib/types.ts';
+import { EXIT } from './lib/types.ts';
+import type { PipelineConfig, SenderContext } from './lib/types.ts';
 
 interface SendDependencies {
   fetch?: typeof fetch;
@@ -24,7 +29,7 @@ interface SendDependencies {
 }
 
 const ALIAS = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const COMMANDS = ['plan', 'test', 'run', 'status', 'pull', 'cleanup', 'resolve'] as const;
+const COMMANDS = ['init', 'preview', 'plan', 'test', 'run', 'status', 'pull', 'cleanup', 'resolve'] as const;
 const RESOLUTION_USAGE = 'Choose --batch <n> or --test <n> with --as sent|not-sent, or use --campaign resume|cancel.';
 type Command = typeof COMMANDS[number];
 
@@ -48,16 +53,57 @@ function resolutionFor(values: Record<string, unknown>): Resolution {
   throw new PreconditionError(RESOLUTION_USAGE);
 }
 
-export async function main(argv = process.argv.slice(2), root = repoRoot(), deps: SendDependencies = {}): Promise<void> {
+function previewCampaign(config: PipelineConfig, output: string, id: string, name: string | undefined, json: boolean) {
+  const { workspace } = config;
+  let campaign;
+  try {
+    campaign = readCampaign(workspace, id, config);
+  } catch (err) {
+    if (!json || !(err instanceof PreconditionError)) throw err;
+    printJson({ campaign: id, problems: [err.message] });
+    return EXIT.PRECONDITION;
+  }
+
+  const rendered = renderPreview(campaign.content, name);
+  const dir = path.join(output, 'campaigns', id);
+  assertPathSafe(dir, { what: 'The preview directory' });
+  const result = {
+    campaign: id,
+    subject: rendered.subject,
+    preheader: rendered.preheader,
+    sender: campaign.senderAlias,
+    sender_address: maskEmail(campaign.content.from.email),
+    warnings: [...campaign.warnings],
+    problems: [],
+    files: [
+      writeFileInWorkspace(dir, 'preview.html', rendered.html, { workspace }),
+      writeFileInWorkspace(dir, 'preview.txt', rendered.text, { workspace }),
+    ],
+  };
+  if (campaign.content.text === null) result.warnings.push('No content.txt was provided. The text preview is empty.');
+  if (json) printJson(result);
+  else {
+    printText(`Subject: ${result.subject}`);
+    printText(`Preheader: ${result.preheader ?? '(none)'}`);
+    printText(`Sender: ${result.sender} (${result.sender_address})`);
+    for (const warning of result.warnings) printText(`Warning: ${warning}`);
+    for (const file of result.files) printText(file);
+  }
+  return EXIT.OK;
+}
+
+export async function main(argv = process.argv.slice(2), root = repoRoot(), deps: SendDependencies = {}): Promise<number | void> {
   let commandIndex = 0;
   while (argv[commandIndex] === '--workspace' || argv[commandIndex]?.startsWith('--workspace=') || argv[commandIndex] === '--json') {
     commandIndex += argv[commandIndex] === '--workspace' ? 2 : 1;
   }
   const name = argv[commandIndex];
   const args = [...argv.slice(0, commandIndex), ...argv.slice(commandIndex + 1)];
-  if (!COMMANDS.includes(name as Command)) throw new Error('Usage: send <plan|test|run|status|pull|cleanup|resolve> [campaign id] [options]');
+  if (!COMMANDS.includes(name as Command)) throw new Error(`Usage: send <${COMMANDS.join('|')}> [campaign id] [options]`);
   const command = name as Command;
   const options: Parameters<typeof parseCliArgs>[1] = command === 'run' ? { plan: { type: 'string' }, confirm: { type: 'string' } } as const
+    : command === 'init' ? { list: { type: 'string' }, sender: { type: 'string' } } as const
+    : command === 'preview' ? { name: { type: 'string' } } as const
     : command === 'test' ? { to: { type: 'string' }, confirm: { type: 'boolean' } } as const
     : command === 'resolve' ? {
       batch: { type: 'string' }, test: { type: 'string' }, as: { type: 'string' },
@@ -97,8 +143,24 @@ export async function main(argv = process.argv.slice(2), root = repoRoot(), deps
     throw new PreconditionError('Use --to with comma-separated configured aliases.');
   }
 
-  await withWorkspaceLock(workspace, `send ${command}`, async () => {
+  return withWorkspaceLock(workspace, `send ${command}`, async () => {
+    if (command === 'init') {
+      const list = values.list ?? 'strict';
+      const alias = values.sender ?? 'default';
+      if (list !== 'strict' && list !== 'not_blocked') throw new PreconditionError('Use --list strict or not_blocked.');
+      if (typeof alias !== 'string' || !ALIAS.test(alias)) throw new PreconditionError('Use --sender with a valid sender alias.');
+      const files = scaffoldCampaign(workspace, id!, list, alias);
+      const next = `send preview ${id}`;
+      if (values.json) printJson({ campaign: id, files, next });
+      else {
+        for (const file of files) printText(file);
+        printText(`Next: ${next}`);
+      }
+      return;
+    }
     const config = loadConfig({ ...opts, workspace });
+    if (command === 'preview') return previewCampaign(config, layout.output, id!, values.name as string | undefined, values.json === true);
+
     const db = openDb(layout.dbPath);
     const now = deps.now ?? (() => new Date());
     const fileEnv = () => deps.env ?? loadEnv(root);

@@ -58,9 +58,9 @@ function fixture(t: TestContext) {
     now: new Date(fixed), env: { BREVO_API_KEY: API_KEY, MASK_HMAC_KEY: MASK_KEY } as Record<string, string>,
     sender: brevo,
   };
-  function config(options: { cap?: number; from?: string } = {}) {
+  function config(options: { cap?: number; from?: string; alias?: string } = {}) {
     fs.writeFileSync(path.join(root, 'config.yaml'), JSON.stringify({
-      sending: { senders: { default: { email: options.from ?? SENDER_EMAIL, name: 'Example Sender' } },
+      sending: { senders: { [options.alias ?? 'default']: { email: options.from ?? SENDER_EMAIL, name: 'Example Sender' } },
         test_recipients: { me: 'tester@example.org', other: 'check@example.net', duplicate: 'TESTER@example.org' } },
       providers: { brevo: { daily_cap: options.cap ?? 300, folder_id: 39 } },
     }));
@@ -158,6 +158,125 @@ function refused(result: { code: unknown; stderr: string }, reason: RegExp) {
   assert.equal(result.code, 2, result.stderr);
   assert.match(result.stderr, reason);
 }
+
+test('init rejects invalid IDs and leaves existing campaigns untouched', async (t) => {
+  const f = fixture(t);
+  const existing = path.join(f.workspace, 'campaigns', campaign, 'campaign.md');
+  const original = fs.readFileSync(existing, 'utf8');
+  refused(await f.cli('init', '../invalid'), /valid campaign id/);
+  refused(await f.cli('init', 'new', '--list', 'other'), /--list strict or not_blocked/);
+  refused(await f.cli('init', campaign), /already exists/);
+  assert.equal(fs.readFileSync(existing, 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(path.dirname(existing)).sort(), ['campaign.md', 'content.html']);
+});
+
+test('init creates a strict draft and plan accepts it with a completed contact line', async (t) => {
+  const f = fixture(t);
+  const id = 'draft';
+  const dir = path.join(f.workspace, 'campaigns', id);
+  const created = await f.cli('init', id);
+  assert.equal(created.code, 0, created.stderr);
+  assert.deepEqual(JSON.parse(created.stdout), {
+    campaign: id,
+    files: ['campaign.md', 'content.html', 'content.txt'].map((file) => path.join(dir, file)),
+    next: `send preview ${id}`,
+  });
+
+  const html = path.join(dir, 'content.html');
+  const body = fs.readFileSync(html, 'utf8');
+  assert.match(body, /<!-- <p>{{reason}}<\/p> -->/);
+  fs.writeFileSync(html, body.replace('[Sender name]', 'Example Sender'));
+  const preview = await f.cli('preview', id);
+  assert.equal(preview.code, 0, preview.stderr);
+  assert.match(JSON.parse(preview.stdout).warnings.join(' '), /contact or postal address/);
+  assert.deepEqual(f.mock.requests, []);
+  assert.deepEqual(f.dns, []);
+
+  for (const file of ['campaign.md', 'content.html', 'content.txt']) {
+    const target = path.join(dir, file);
+    fs.writeFileSync(target, fs.readFileSync(target, 'utf8')
+      .replace('[Write the email subject]', 'Example news')
+      .replace('[Write your message here.]', 'Here is the news.')
+      .replace('[Sender name]', 'Example Sender')
+      .replace('[Postal or contact address]', '1 Sample Street'));
+  }
+  f.contact('recipient');
+  const result = await f.cli('plan', id);
+  assert.equal(result.code, 0, result.stderr);
+  const plan = JSON.parse(result.stdout);
+  assert.equal(plan.list, 'strict');
+  assert.equal(plan.counts.audience, 1);
+  assert.doesNotMatch(plan.preflight.warnings.join(' '), /contact or postal address/);
+});
+
+test('not_blocked drafts carry a visible reason in both bodies and require a reason from the author', async (t) => {
+  const f = fixture(t);
+  f.config({ alias: 'true' });
+  const result = await f.cli('init', 'loose', '--list', 'not_blocked', '--sender', 'true');
+  assert.equal(result.code, 0, result.stderr);
+  const [metadata, html, text] = (JSON.parse(result.stdout).files as string[]).map((file) => fs.readFileSync(file, 'utf8'));
+  assert.match(metadata!, /^list: not_blocked$/m);
+  assert.match(metadata!, /^sender: "true"/m);
+  assert.match(html!, /^\s*<p>{{reason}}<\/p>$/m);
+  assert.match(text!, /^{{reason}}$/m);
+
+  const plan = await f.cli('plan', 'loose');
+  refused(plan, /requires reason/);
+  const preview = await f.cli('preview', 'loose');
+  assert.equal(preview.code, 2);
+  assert.deepEqual(JSON.parse(preview.stdout).problems, [plan.stderr.trimEnd().split('\n').at(-1)]);
+  assert.equal(fs.existsSync(path.join(f.layout.output, 'campaigns', 'loose')), false);
+});
+
+test('preview renders fallback, sample and reason into both files without opening SQLite or contacting a provider', async (t) => {
+  const f = fixture(t);
+  f.writeCampaign({ subject: 'Hi {{name|reader}} from ' + SENDER_EMAIL, preheader: 'News for {{name}}', reason: 'You chose news & updates.' },
+    '<p>Hi {{name|there}}. {{reason}}</p><address>Example Sender, 1 Sample Street</address>');
+  fs.writeFileSync(path.join(f.workspace, 'campaigns', campaign, 'content.txt'), 'Hi {{name|there}}. {{reason}}');
+  fs.writeFileSync(f.layout.dbPath, 'not a SQLite database');
+
+  const fallback = await f.cli('preview', campaign);
+  assert.equal(fallback.code, 0, fallback.stderr);
+  const first = JSON.parse(fallback.stdout);
+  const out = path.join(f.layout.output, 'campaigns', campaign);
+  const html = path.join(out, 'preview.html');
+  const plain = path.join(out, 'preview.txt');
+  assert.deepEqual(first.files, [html, plain]);
+  assert.equal(first.sender, 'default');
+  assert.match(first.sender_address, /\*\*\*@/);
+  assert.ok(!fallback.stdout.includes(SENDER_EMAIL));
+  assert.match(first.subject, /^Hi reader from /);
+  assert.equal(first.preheader, 'News for ');
+  assert.deepEqual(first.warnings, []);
+  assert.deepEqual(first.problems, []);
+  assert.match(fs.readFileSync(html, 'utf8'), /Hi there\. You chose news &amp; updates\./);
+  assert.equal(fs.readFileSync(plain, 'utf8'), 'Hi there. You chose news & updates.');
+
+  // Replacing a preview must never write through an existing target symlink.
+  fs.unlinkSync(html);
+  const original = path.join(f.workspace, 'campaigns', campaign, 'content.html');
+  fs.symlinkSync(original, html);
+  const named = await f.cli('preview', campaign, '--name', '<Alex & Co.>');
+  assert.equal(named.code, 0, named.stderr);
+  const second = JSON.parse(named.stdout);
+  assert.match(second.subject, /^Hi <Alex & Co\.> from /);
+  assert.equal(second.preheader, 'News for <Alex & Co.>');
+  assert.match(fs.readFileSync(html, 'utf8'), /Hi &lt;Alex &amp; Co\.&gt;\. You chose news &amp; updates\./);
+  assert.equal(fs.readFileSync(plain, 'utf8'), 'Hi <Alex & Co.>. You chose news & updates.');
+  assert.match(fs.readFileSync(original, 'utf8'), /{{name\|there}}/);
+  assert.equal(fs.readFileSync(f.layout.dbPath, 'utf8'), 'not a SQLite database');
+  assert.deepEqual(f.mock.requests, []);
+  assert.deepEqual(f.dns, []);
+});
+
+test('preview of a campaign without content.txt writes an empty text file and explains why', async (t) => {
+  const f = fixture(t);
+  const result = await f.cli('preview', campaign);
+  assert.equal(result.code, 0, result.stderr);
+  const { files, warnings } = JSON.parse(result.stdout);
+  assert.equal(fs.readFileSync(files[1], 'utf8'), '');
+  assert.deepEqual(warnings, ['No content.txt was provided. The text preview is empty.']);
+});
 
 test('plan intersects the consent view and tags, subtracts exclusions, and masks its report and samples', async (t) => {
   const f = fixture(t);

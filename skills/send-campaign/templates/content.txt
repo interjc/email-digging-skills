@@ -1,0 +1,8 @@
+Hi {{name|there}},
+
+[Write your message here.]
+
+[[REASON_LINE]]
+
+[Sender name]
+[Postal or contact address]

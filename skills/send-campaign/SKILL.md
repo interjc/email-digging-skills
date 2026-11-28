@@ -1,6 +1,6 @@
 ---
 name: send-campaign
-description: Plans, tests, sends, and reconciles campaigns through a configured sending provider. Use when preparing a marketing campaign, sending an approved batch, reviewing delivery results, pulling suppressions, or cleaning up reconciled provider lists.
+description: Scaffolds and previews marketing campaigns locally, then plans, tests, sends, and reconciles them through a configured sending provider. Use when preparing a campaign, sending an approved batch, reviewing delivery results, pulling suppressions, or cleaning up reconciled provider lists.
 ---
 
 # send-campaign
@@ -14,15 +14,16 @@ steps, recipient outcomes and suppressions.
 ## Preconditions
 
 - Use an initialized, git-ignored workspace. Merge changes to overrides before planning.
-- A human prepares `campaigns/<id>/campaign.md`, `content.html` and optionally
-  `content.txt`. Configure sender and test recipient aliases in the ignored
-  `config.yaml`. See the [sending design](../../docs/design/sending.md).
+- Configure sender and test recipient aliases in the ignored `config.yaml`.
+  See the [sending design](../../docs/design/sending.md).
 - Follow the [consent policy](../../docs/consent-policy.md). A loose-list campaign
   needs a reason rendered in the HTML and a completed, unhalted strict campaign.
 
 ## Commands
 
 ```sh
+node scripts/send.ts init <id> [--list strict|not_blocked] [--sender <alias>]
+node scripts/send.ts preview <id> [--name <sample>]
 node scripts/send.ts plan <id>
 node scripts/send.ts test <id> --to <alias>[,<alias>] --confirm
 node scripts/send.ts run <id> --plan <plan-id> --confirm <next-batch-count>
@@ -40,9 +41,15 @@ problems while still returning the masked counts and plan ID.
 
 ## Reading the output
 
-- Plan, test, run, check status, then pull. After a send, review status and pull
-  suppressions before the next batch. Each confirmed run checks previous
-  batches for delivery problems before it requests one batch.
+- Initialize the campaign, then edit `campaigns/<id>/campaign.md`, `content.html`
+  and `content.txt`. Replace the sender name and contact or postal address in the footer.
+- Run preview to write `output/campaigns/<id>/preview.html` and `preview.txt` locally.
+  Without `--name`, the preview uses each placeholder's fallback. Show the local
+  preview paths and any warnings to the human. Fix any problems and run preview again.
+- Plan the audience and wait for the human's approval before you run `send test`.
+  After the test, run the approved batch, check status and pull suppressions before
+  the next batch. Each confirmed run checks previous batches for delivery problems
+  before it requests one batch.
 - A newer plan, changed content, an expired plan or a changed batch audience
   requires a current plan. Changed content also needs a submitted test for the
   current content hash. Run the merge first if overrides changed.
