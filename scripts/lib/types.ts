@@ -432,6 +432,10 @@ export interface SenderPreflight {
   credits_left: number | null;
   sender_verified: boolean | null;
   domain_authenticated: boolean | null;       // provider-side DKIM / domain status
+  /** R10 #7: opaque, stable identity of the provider account the key belongs to (an HMAC of the provider's
+   *  account identifier, never the raw value). Delivery records, test approvals and suppression cursors are
+   *  bound to it; null when the provider cannot tell (then live commands refuse). */
+  account_ref: string | null;
 }
 
 export interface DeliveryStatus {

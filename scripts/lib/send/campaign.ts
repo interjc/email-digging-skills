@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { Resolver } from 'node:dns/promises';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,6 +32,10 @@ export const HOUR = 60 * 60 * 1000;
 
 export function hash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+export function keyedHash(value: unknown, key: string): string {
+  return createHmac('sha256', key).update(JSON.stringify(value)).digest('hex');
 }
 
 export function normalizedAddress(value: string): string | null {

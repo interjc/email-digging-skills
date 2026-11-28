@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { sender as brevo } from '../providers/brevo/index.ts';
-import { API_KEY, mockBrevo, SENDER_EMAIL } from '../providers/brevo/test-fixture.ts';
+import { ACCOUNT_EMAIL, API_KEY, MASK_KEY, mockBrevo, SENDER_EMAIL } from '../providers/brevo/test-fixture.ts';
 import { runCli } from './lib/cli.ts';
 import { migrate, openDb } from './lib/db.ts';
 import { layoutDirs, workspaceLayout } from './lib/paths.ts';
@@ -18,7 +18,11 @@ const migrations = path.resolve(import.meta.dirname, '../schema/migrations');
 const campaign = 'launch';
 const recentDate = '2026-11-01';
 const fixed = '2026-11-28T10:00:00.000Z';
-const MASK_KEY = 'fixture-mask-key';
+const OTHER_ACCOUNT = 'another-owner@example.org';
+
+function accountRef(email = ACCOUNT_EMAIL): string {
+  return createHmac('sha256', MASK_KEY).update(JSON.stringify(['brevo-account', email])).digest('hex');
+}
 
 interface Plan {
   plan_id: string;
@@ -144,7 +148,7 @@ function fixture(t: TestContext) {
           requested_at, created_at, updated_at, provider_ref, provider_state)
         VALUES (?, ?, ?, ?, 1, 1, 'submitted', ?, ?, ?, ?, ?)`)
         .run(campaign, number, plan.plan_id, plan.content_hash, request, request, request, String(providerId),
-          JSON.stringify({ _local: { name: 'prior', input_hash: 'fixture', requested_at: request } }));
+          JSON.stringify({ account_ref: accountRef(), _local: { name: 'prior', input_hash: 'fixture', requested_at: request } }));
       db.prepare("UPDATE campaigns SET status = 'sending' WHERE id = ?").run(campaign);
     });
     return mock.campaigns.get(providerId)!;
@@ -371,10 +375,62 @@ test('test sends only to resolved aliases, deduplicates addresses, requires conf
     { email: 'check@example.net' }, { email: 'tester@example.org' },
   ]);
   assert.equal(f.mock.calls('POST', /\/sendNow$/).length, 1);
-  const recorded = f.useDb((db) => db.prepare('SELECT state, recipients, content_hash FROM campaign_tests').get());
+  const recorded = f.useDb((db) => db.prepare('SELECT state, recipients, content_hash, provider_state FROM campaign_tests').get());
   assert.equal(recorded?.state, 'submitted');
   assert.equal(recorded?.recipients, 2);
   assert.match(String(recorded?.content_hash), /^[a-f0-9]{64}$/);
+  assert.equal(JSON.parse(String(recorded?.provider_state)).account_ref, accountRef());
+});
+
+test('database-backed send commands require migration 0004 and name the command that applies it', async (t) => {
+  const f = fixture(t);
+  f.useDb((db) => db.exec("DELETE FROM schema_migrations WHERE version = '0004_campaigns'"));
+  const commands = [
+    ['plan', campaign], ['test', campaign, '--to', 'me', '--confirm'],
+    ['run', campaign, '--plan', '0123456789abcdef', '--confirm', '1'], ['status', campaign],
+    ['pull'], ['cleanup', campaign, '--confirm'], ['resolve', campaign, '--campaign', 'resume', '--confirm'],
+  ];
+  for (const args of commands) {
+    const result = await f.cli(...args);
+    refused(result, /migration 0004/);
+    assert.match(result.stderr, /Run clean-and-merge/);
+  }
+  f.useDb((db) => db.exec('DROP TABLE schema_migrations'));
+  refused(await f.cli('plan', campaign), /migration 0004/);
+  assert.equal(f.mock.requests.length, 0);
+});
+
+test('run requires a matching test approval for the current provider account', async (t) => {
+  const f = fixture(t);
+  f.contact('one');
+  const plan = await f.plan();
+  await f.seedTest();
+  f.mock.state.accountEmail = OTHER_ACCOUNT;
+  const start = f.mock.requests.length;
+  const wrongAccount = await f.run(plan);
+  refused(wrongAccount, /No submitted test matches this content hash and provider account/);
+  assert.match(wrongAccount.stderr, /Run send test again/);
+  assert.ok(f.mock.requests.slice(start).every(({ method }) => method === 'GET'));
+  f.mock.state.accountEmail = ACCOUNT_EMAIL;
+  f.useDb((db) => db.exec("UPDATE campaign_tests SET provider_state = json_remove(provider_state, '$.account_ref')"));
+  refused(await f.run(plan), /Run send test again/);
+  await f.seedTest();
+  assert.equal((await f.run(plan)).code, 0);
+});
+
+test('test and run refuse a null preflight account reference even when no problems are reported', async (t) => {
+  const f = fixture(t);
+  f.contact('one');
+  const plan = await f.plan();
+  await f.seedTest();
+  f.state.sender = { ...brevo, async preflight() {
+    return { problems: [], warnings: [], daily_cap: null, credits_left: null,
+      sender_verified: null, domain_authenticated: null, account_ref: null };
+  } };
+  const start = f.mock.requests.length;
+  refused(await f.cli('test', campaign, '--to', 'me', '--confirm'), /provider account could not be identified/);
+  refused(await f.run(plan), /provider account could not be identified/);
+  assert.equal(f.mock.requests.length, start);
 });
 
 test('run refuses missing confirmation, wrong count, missing matching test, expired plan and superseded plan', async (t) => {
@@ -455,12 +511,13 @@ test('run resumes a persisted import and status recovers a lost send answer with
     if (method === 'POST' && path === '/contacts/import') {
       f.mock.state.afterRequest = () => {};
       const journal = f.useDb((db) => db.prepare('SELECT state, provider_state FROM campaign_batches').get());
-      observed.import = [journal?.state, JSON.parse(String(journal?.provider_state)).import_started_at];
+      const provider = JSON.parse(String(journal?.provider_state));
+      observed.import = [journal?.state, provider.import_started_at, provider.account_ref];
       throw new Error('connection lost');
     }
   };
   assert.equal((await f.run(plan)).code, 1);
-  assert.deepEqual(observed.import, ['list_created', fixed]);
+  assert.deepEqual(observed.import, ['list_created', fixed, accountRef()]);
   f.mock.state.afterRequest = ({ method, path }) => {
     if (method === 'POST' && path.endsWith('/sendNow')) {
       f.mock.state.afterRequest = () => {};
@@ -475,6 +532,10 @@ test('run resumes a persisted import and status recovers a lost send answer with
   // Recovery only uses the journal, so an expired plan or absent content file still works.
   f.state.now = new Date(f.state.now.getTime() + 24 * HOUR);
   fs.unlinkSync(path.join(f.workspace, 'campaigns', campaign, 'content.html'));
+  f.mock.state.accountEmail = OTHER_ACCOUNT;
+  refused(await f.cli('status', campaign), /provider account does not match the recorded delivery/);
+  assert.deepEqual(f.mock.requests.slice(start).map(({ method, path }) => [method, path]), [['GET', '/account']]);
+  f.mock.state.accountEmail = ACCOUNT_EMAIL;
   const status = await f.cli('status', campaign);
   assert.equal(status.code, 0, status.stderr);
   assert.equal(JSON.parse(status.stdout).batches[0].state, 'submitted');
@@ -482,6 +543,52 @@ test('run resumes a persisted import and status recovers a lost send answer with
   assert.equal(f.mock.calls('POST', '/contacts/lists').length, 2, 'one list per delivery');
   assert.equal(f.mock.calls('POST', '/contacts/import').length, 3, 'only the import with a lost answer was repeated');
   assert.ok(f.mock.requests.slice(start).every(({ method }) => method === 'GET'));
+});
+
+test('batch resume refuses a different account before writes and quarantines a legacy journal', async (t) => {
+  const f = fixture(t);
+  f.contact('one');
+  const plan = await f.plan();
+  await f.seedTest();
+  f.mock.state.afterRequest = ({ method, path }) => {
+    if (method === 'POST' && path === '/contacts/import') {
+      f.mock.state.afterRequest = () => {};
+      throw new Error('connection lost');
+    }
+  };
+  assert.equal((await f.run(plan)).code, 1);
+
+  const readState = () => f.useDb((db) => db.prepare('SELECT state, note FROM campaign_batches').get());
+  const start = f.mock.requests.length;
+  f.mock.state.accountEmail = OTHER_ACCOUNT;
+  refused(await f.run(plan), /provider account does not match the recorded delivery/);
+  assert.ok(f.mock.requests.slice(start).every(({ method, path }) => method === 'GET' && !path.startsWith('/contacts')));
+  assert.equal(readState()?.state, 'list_created');
+
+  f.mock.state.accountEmail = ACCOUNT_EMAIL;
+  f.useDb((db) => db.exec("UPDATE campaign_batches SET provider_state = json_remove(provider_state, '$.account_ref')"));
+  refused(await f.run(plan), /no provider account reference and needs human review/);
+  assert.equal(readState()?.state, 'needs_human');
+  assert.equal(readState()?.note, 'missing-provider-account-ref');
+  const next = f.mock.requests.length;
+  refused(await f.cli('resolve', campaign, '--batch', '1', '--as', 'not-sent', '--confirm'), /needs human review/);
+  assert.deepEqual(f.mock.requests.slice(next).map(({ method, path }) => [method, path]), [['GET', '/account']]);
+  assert.equal(f.useDb((db) => db.prepare('SELECT COUNT(*) AS n FROM campaign_recipients').get()?.n), 1);
+});
+
+test('cleanup checks every eligible delivery account before deleting any provider list', async (t) => {
+  const f = fixture(t);
+  f.contact('one');
+  const plan = await f.plan();
+  await f.seedTest();
+  assert.equal((await f.run(plan)).code, 0);
+  assert.equal((await f.cli('status', campaign)).code, 0);
+  f.useDb((db) => db.prepare("UPDATE campaign_tests SET provider_state = json_set(provider_state, '$.account_ref', ?)")
+    .run(accountRef(OTHER_ACCOUNT)));
+  const start = f.mock.requests.length;
+  refused(await f.cli('cleanup', campaign, '--confirm'), /provider account does not match the recorded delivery/);
+  assert.deepEqual(f.mock.requests.slice(start).map(({ method, path }) => [method, path]), [['GET', '/account']]);
+  assert.equal(f.mock.lists.size, 2);
 });
 
 test('status marks missing accepted recipients as skipped and cleanup deletes only reconciled delivery lists', async (t) => {
@@ -576,7 +683,24 @@ test('pull uses known block reason codes, records unknowns as manual, and keeps 
     ['unknown@example.org', 'manual', 'brevo', 'provider-blocklist'],
   ]);
   assert.equal(f.useDb((db) => db.prepare("SELECT COUNT(*) AS n FROM sync_log WHERE direction = 'pull' AND provider = 'brevo' AND status = 'ok'").get()?.n), 2);
+  assert.deepEqual(f.useDb((db) => db.prepare("SELECT json_extract(counts, '$.account_ref') AS ref FROM sync_log ORDER BY id")
+    .all().map(({ ref }) => ref)), [accountRef(), accountRef()]);
   assert.ok(f.mock.requests.every(({ method }) => method === 'GET'));
+});
+
+test('pull refuses a mismatched or legacy suppression cursor before reading suppressions', async (t) => {
+  const f = fixture(t);
+  assert.equal((await f.cli('pull')).code, 0);
+  const start = f.mock.requests.length;
+  f.mock.state.accountEmail = OTHER_ACCOUNT;
+  refused(await f.cli('pull'), /provider account does not match the recorded suppression cursor/);
+  assert.deepEqual(f.mock.requests.slice(start).map(({ method, path }) => [method, path]), [['GET', '/account']]);
+
+  f.mock.state.accountEmail = ACCOUNT_EMAIL;
+  f.useDb((db) => db.exec("UPDATE sync_log SET counts = json_remove(counts, '$.account_ref')"));
+  refused(await f.cli('pull'), /suppression cursor has no provider account reference and needs human review/);
+  assert.equal(f.mock.calls('GET', '/contacts').length, 1);
+  assert.equal(f.useDb((db) => db.prepare('SELECT COUNT(*) AS n FROM sync_log').get()?.n), 1);
 });
 
 test('a new plan advances to the second batch and an expired second-batch import resumes under the same plan id', async (t) => {
@@ -761,6 +885,13 @@ test('resolve requires confirmation, verifies a draft for not-sent and permits a
   original.status = 'sent';
   refused(await f.cli('resolve', campaign, '--batch', '1', '--as', 'not-sent', '--confirm'), /draft or absent/);
   original.status = 'draft';
+  f.mock.state.accountEmail = OTHER_ACCOUNT;
+  const mismatched = f.mock.requests.length;
+  refused(await f.cli('resolve', campaign, '--batch', '1', '--as', 'not-sent', '--confirm'),
+    /provider account does not match the recorded delivery/);
+  assert.deepEqual(f.mock.requests.slice(mismatched).map(({ method, path }) => [method, path]), [['GET', '/account']]);
+  assert.equal(f.useDb((db) => db.prepare('SELECT COUNT(*) AS n FROM campaign_recipients').get()?.n), 1);
+  f.mock.state.accountEmail = ACCOUNT_EMAIL;
   const start = f.mock.requests.length;
   const resolved = await f.cli('resolve', campaign, '--batch', '1', '--as', 'not-sent', '--confirm');
   assert.equal(resolved.code, 0, resolved.stderr);

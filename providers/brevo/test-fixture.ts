@@ -12,6 +12,8 @@ type Script = (request: MockRequest) => Response | undefined;
 
 export const SENDER_EMAIL = 'news@example.org';
 export const API_KEY = 'fixture-api-key';
+export const ACCOUNT_EMAIL = 'owner@example.org';
+export const MASK_KEY = 'fixture-mask-key';
 
 export function mockBrevo(script?: Script) {
   const requests: MockRequest[] = [];
@@ -20,6 +22,7 @@ export function mockBrevo(script?: Script) {
   const reports = new Map<number, string>();
   const exports = new Map<string, string>();
   const state = {
+    accountEmail: ACCOUNT_EMAIL as string | null,
     blocklist: [] as Array<{ email: string; emailBlacklisted: boolean }>,
     blocks: [] as Array<{ email: string; reason: unknown }>,
     stats: { sent: 100, delivered: 100, hardBounces: 0, softBounces: 0, unsubscriptions: 0, complaints: 0 } as
@@ -54,7 +57,7 @@ export function mockBrevo(script?: Script) {
     const notFound = () => finish(new Response(null, { status: 404 }));
 
     if (path.startsWith('/result/')) return finish(new Response(exports.get(path.slice('/result/'.length)) ?? 'Email\r\n'));
-    if (path === '/account') return json({ plan: [{ type: 'free', creditsType: 'sendLimit', credits: 300 }] });
+    if (path === '/account') return json({ email: state.accountEmail, plan: [{ type: 'free', creditsType: 'sendLimit', credits: 300 }] });
     if (path === '/senders') return json({ senders: [{ email: SENDER_EMAIL, active: true }] });
     if (path === '/senders/domains/example.org') return json({ authenticated: true, verified: true });
     if (path === '/contacts/attributes') return json({ attributes: [{ name: 'FIRSTNAME', type: 'text' }] });

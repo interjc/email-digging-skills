@@ -4,10 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { sender } from '../../../providers/brevo/index.ts';
-import { API_KEY, mockBrevo, SENDER_EMAIL } from '../../../providers/brevo/test-fixture.ts';
+import { ACCOUNT_EMAIL, API_KEY, MASK_KEY, mockBrevo, SENDER_EMAIL } from '../../../providers/brevo/test-fixture.ts';
 import { migrate, openDb } from '../db.ts';
 import { reconcile } from './reconcile.ts';
-import { savedCampaign } from './records.ts';
+import { keyedHash } from './campaign.ts';
+import { initialState, savedCampaign } from './records.ts';
 import { runCampaign } from './workflow.ts';
 import type { Sending } from './workflow.ts';
 
@@ -29,15 +30,17 @@ test('zero provider sends block strict completion and leave the loose campaign g
   db.prepare(`INSERT INTO campaign_batches (campaign_id, batch_no, plan_id, content_hash, planned_count, accepted_count,
                   state, provider_ref, provider_state, requested_at, created_at, updated_at)
     VALUES ('strict', 1, 'strict-plan', 'content', 1, 1, 'submitted', '1', ?, ?, ?, ?)`)
-    .run(JSON.stringify({ _local: { name: 'strict-b1', input_hash: 'fixture' } }), requested, requested, requested);
+    .run(initialState({ name: 'strict-b1', input_hash: 'fixture' }, keyedHash(['brevo-account', ACCOUNT_EMAIL], MASK_KEY)),
+      requested, requested, requested);
 
   const mock = mockBrevo();
   mock.campaigns.set(1, { name: 'strict-b1', list: 1, status: 'sent' });
   mock.state.stats.sent = 0;
   mock.state.stats.delivered = 0;
   const run: Sending = {
-    db, sender, maskKey: undefined,
-    ctx: { workspace, env: { BREVO_API_KEY: API_KEY }, config: {}, fetch: mock.fetch, now: () => new Date(now), log() {} },
+    db, sender, maskKey: MASK_KEY,
+    ctx: { workspace, env: { BREVO_API_KEY: API_KEY, MASK_HMAC_KEY: MASK_KEY },
+      config: {}, fetch: mock.fetch, now: () => new Date(now), log() {} },
     config: {
       workspace, sources: { priority: [] }, consent: { opt_in_bases: ['opt_in'], opt_in_sources: [] },
       masking: { keep_domain: true }, backups: { keep: 20 }, sending: { senders: {}, test_recipients: {}, quiet_hours: null },

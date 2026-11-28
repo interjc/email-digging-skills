@@ -1,19 +1,48 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { PreconditionError } from '../errors.ts';
-import type { Delivery, DeliveryStatus, RecipientOutcome, Sender, SenderContext, SuppressionReason } from '../types.ts';
+import type { Delivery, DeliveryContent, DeliveryStatus, RecipientOutcome, Sender, SenderContext, SenderPreflight, SuppressionReason } from '../types.ts';
 import { HOUR, normalizedAddress } from './campaign.ts';
-import { batchesFor, journalState, latestPlan, readJournal, RESOLVED_NOT_SENT, saver, testsFor, transaction } from './records.ts';
+import {
+  batchesFor, journalState, latestPlan, readJournal, requireDeliveryAccount, requireMatchingAccount,
+  RESOLVED_NOT_SENT, saver, testsFor, transaction,
+} from './records.ts';
 import type { BatchRow, CampaignRow, TestRow } from './records.ts';
 
-export async function pullSuppressions(db: DatabaseSync, sender: Sender, ctx: SenderContext) {
+const ACCOUNT_ONLY_CONTENT: DeliveryContent = {
+  subject: '', preheader: null, html: '', text: null, from: { email: '', name: '' },
+  reply_to: null, uses_name: false, scheduled_at: null,
+};
+
+export function requireAccountRef(checks: SenderPreflight): string {
+  if (typeof checks.account_ref !== 'string' || !checks.account_ref.trim()) {
+    const details = checks.problems.length ? ' ' + checks.problems.join(' ') : '';
+    throw new PreconditionError('The current provider account could not be identified.' + details);
+  }
+  return checks.account_ref;
+}
+
+export async function currentAccount(sender: Sender, ctx: SenderContext): Promise<string> {
+  return requireAccountRef(await sender.preflight(ctx, ACCOUNT_ONLY_CONTENT));
+}
+
+export function suppressionCursor(db: DatabaseSync, provider: string, accountRef: string): string | null {
   const previous = db.prepare(`
-    SELECT MAX(started_at) AS cursor FROM sync_log
-    WHERE provider = ? AND direction = 'pull' AND dry_run = 0 AND status = 'ok'`).get(sender.name);
-  const since = previous?.cursor as string | null;
+    SELECT started_at, json_extract(counts, '$.account_ref') AS account_ref FROM sync_log
+    WHERE provider = ? AND direction = 'pull' AND dry_run = 0 AND status = 'ok'
+    ORDER BY started_at DESC, id DESC LIMIT 1`).get(provider);
+  if (!previous) return null;
+  requireMatchingAccount(previous.account_ref, accountRef, 'suppression cursor');
+  return String(previous.started_at);
+}
+
+export async function pullSuppressions(db: DatabaseSync, sender: Sender, ctx: SenderContext, accountRef?: string) {
+  const account_ref = accountRef ?? await currentAccount(sender, ctx);
+  const since = suppressionCursor(db, sender.name, account_ref);
   const started = ctx.now().toISOString();
+  const account = JSON.stringify({ account_ref });
   const { lastInsertRowid } = db.prepare(`
-    INSERT INTO sync_log (provider, direction, dry_run, started_at, status)
-    VALUES (?, 'pull', 0, ?, 'running')`).run(sender.name, started);
+    INSERT INTO sync_log (provider, direction, dry_run, started_at, status, counts)
+    VALUES (?, 'pull', 0, ?, 'running', ?)`).run(sender.name, started, account);
   const finish = db.prepare('UPDATE sync_log SET finished_at = ?, status = ?, counts = ? WHERE id = ?');
   try {
     const entries = await sender.pullSuppressions(ctx, since);
@@ -29,11 +58,11 @@ export async function pullSuppressions(db: DatabaseSync, sender: Sender, ctx: Se
         const note = /^[a-zA-Z0-9_-]{1,64}$/.test(entry.note) ? entry.note : 'provider-blocklist';
         counts.added += Number(add.run(email, entry.reason, sender.name, note, finished).changes);
       }
-      finish.run(finished, 'ok', JSON.stringify(counts), lastInsertRowid);
+      finish.run(finished, 'ok', JSON.stringify({ ...counts, account_ref }), lastInsertRowid);
       return { provider: sender.name, ...counts };
     });
   } catch (err) {
-    finish.run(ctx.now().toISOString(), 'failed', '{}', lastInsertRowid);
+    finish.run(ctx.now().toISOString(), 'failed', account, lastInsertRowid);
     throw err;
   }
 }
@@ -142,8 +171,7 @@ async function readRequested(
     name: local.name, recipients: [],
     // The recovery path only needs the provider reference in the journal. It can run after
     // the operator has removed or edited the campaign files.
-    content: { subject: '', preheader: null, html: '', text: null, from: { email: '', name: '' },
-      reply_to: null, uses_name: false, scheduled_at: null },
+    content: ACCOUNT_ONLY_CONTENT,
   };
   // This state is a read-only recovery by the Sender contract. Limit the transport as well.
   const readOnly: SenderContext = { ...ctx, fetch: (input, init) => {
@@ -151,16 +179,21 @@ async function readRequested(
     if (method.toUpperCase() !== 'GET') throw new Error('Send request recovery may only read provider status.');
     return ctx.fetch(input, init);
   } };
-  return sender.submit(readOnly, delivery, journal, saver(db, row, local, ctx.now));
+  const next = await sender.submit(readOnly, delivery, journal, saver(db, row, local, ctx.now));
+  return { ...next, provider_state: { ...next.provider_state, account_ref: journal.provider_state.account_ref } };
 }
 
 export async function reconcile(
-  db: DatabaseSync, sender: Sender, ctx: SenderContext, recorded: CampaignRow, complete = true,
+  db: DatabaseSync, sender: Sender, ctx: SenderContext, recorded: CampaignRow,
+  { complete = true, accountRef }: { complete?: boolean; accountRef?: string } = {},
 ) {
   const id = recorded.id;
+  const liveBatches = batchesFor(db, id).filter(canReconcile);
+  const tests = testsFor(db, id);
+  const liveTests = tests.filter((row) => canReconcile(row) && !row.reconciled_at);
+  await checkDeliveryAccounts(db, sender, ctx, [...liveBatches, ...liveTests], accountRef);
   const checked: Check[] = [];
-  for (const row of batchesFor(db, id)) {
-    if (row.state !== 'submitted' && row.state !== 'send_requested') continue;
+  for (const row of liveBatches) {
     const journal = await readRequested(db, sender, ctx, row);
     if (journal.state !== 'submitted') continue;
     checked.push({ row: { ...row, ...journal, provider_state: journalState(journal.provider_state, readJournal(row).local) },
@@ -181,8 +214,8 @@ export async function reconcile(
 
   const time = ctx.now().toISOString();
   const testStatuses = [];
-  for (const row of testsFor(db, id)) {
-    if (row.state !== 'submitted' && row.state !== 'send_requested' || row.reconciled_at) {
+  for (const row of tests) {
+    if (!canReconcile(row) || row.reconciled_at) {
       testStatuses.push({ id: row.id, state: row.state, reconciled: Boolean(row.reconciled_at) });
       continue;
     }
@@ -220,15 +253,27 @@ export async function reconcile(
 }
 
 export async function cleanup(db: DatabaseSync, sender: Sender, ctx: SenderContext, id: string) {
-  let reconciled = 0;
-  for (const row of [...batchesFor(db, id), ...testsFor(db, id)]) {
-    if (row.state !== 'submitted' || row.reconciled_at === null) continue;
+  const rows = [...batchesFor(db, id), ...testsFor(db, id)]
+    .filter((row) => row.state === 'submitted' && row.reconciled_at !== null);
+  await checkDeliveryAccounts(db, sender, ctx, rows);
+  for (const row of rows) {
     const { journal, local } = readJournal(row);
     const next = await sender.cleanup(ctx, journal);
     saver(db, row, local, ctx.now)(next);
-    reconciled++;
   }
-  return { campaign: id, reconciled };
+  return { campaign: id, reconciled: rows.length };
+}
+
+function canReconcile(row: BatchRow | TestRow): boolean {
+  return row.state === 'submitted' || row.state === 'send_requested';
+}
+
+async function checkDeliveryAccounts(
+  db: DatabaseSync, sender: Sender, ctx: SenderContext, rows: (BatchRow | TestRow)[], accountRef?: string,
+) {
+  if (!rows.length) return;
+  const current = accountRef ?? await currentAccount(sender, ctx);
+  for (const row of rows) requireDeliveryAccount(db, row, current, ctx.now);
 }
 
 export type Resolution =
@@ -251,6 +296,7 @@ export async function resolveDelivery(
   if (!row || !['needs_human', 'failed'].includes(row.state) || row.note === RESOLVED_NOT_SENT) {
     throw new PreconditionError('Choose an unresolved delivery in needs_human or failed state.');
   }
+  await checkDeliveryAccounts(db, sender, ctx, [row]);
   const { journal, local } = readJournal(row);
   const time = ctx.now().toISOString();
   const batch = 'batch_no' in row ? row.batch_no : undefined;

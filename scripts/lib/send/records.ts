@@ -113,8 +113,8 @@ export function testsFor(db: DatabaseSync, id: string): TestRow[] {
   return db.prepare('SELECT * FROM campaign_tests WHERE campaign_id = ? ORDER BY id').all(id) as unknown as TestRow[];
 }
 
-export function initialState(local: LocalDelivery): string {
-  return journalState({}, local);
+export function initialState(local: LocalDelivery, accountRef: string): string {
+  return journalState({ account_ref: accountRef }, local);
 }
 
 export function journalState(providerState: Record<string, unknown>, local: LocalDelivery): string {
@@ -122,10 +122,11 @@ export function journalState(providerState: Record<string, unknown>, local: Loca
 }
 
 export function saver(db: DatabaseSync, row: BatchRow | TestRow, local: LocalDelivery, now: () => Date) {
+  const { account_ref } = readJournal(row).journal.provider_state;
   return (next: DeliveryJournal): void => {
     const time = now().toISOString();
     if (next.state === 'send_requested') local.requested_at ??= time;
-    const state = journalState(next.provider_state, local);
+    const state = journalState({ ...next.provider_state, account_ref }, local);
     const note = next.note === null ? null : sanitizeText(next.note);
     if ('id' in row) {
       db.prepare(`
@@ -147,4 +148,30 @@ export function saver(db: DatabaseSync, row: BatchRow | TestRow, local: LocalDel
       }
     });
   };
+}
+
+export function requireMatchingAccount(stored: unknown, current: string, record: string): void {
+  if (typeof stored !== 'string' || !stored) {
+    throw new PreconditionError(`The recorded ${record} has no provider account reference and needs human review.`);
+  }
+  if (stored !== current) {
+    throw new PreconditionError(`The configured provider account does not match the recorded ${record}.`,
+      'Restore the credentials and MASK_HMAC_KEY for the original account.');
+  }
+}
+
+export function requireDeliveryAccount(db: DatabaseSync, row: BatchRow | TestRow, current: string, now: () => Date): void {
+  const stored = readJournal(row).journal.provider_state.account_ref;
+  if (typeof stored !== 'string' || !stored) {
+    const time = now().toISOString();
+    const note = 'missing-provider-account-ref';
+    if ('id' in row) {
+      db.prepare("UPDATE campaign_tests SET state = 'needs_human', note = ?, updated_at = ? WHERE id = ?")
+        .run(note, time, row.id);
+    } else {
+      db.prepare("UPDATE campaign_batches SET state = 'needs_human', note = ?, updated_at = ? WHERE campaign_id = ? AND batch_no = ?")
+        .run(note, time, row.campaign_id, row.batch_no);
+    }
+  }
+  requireMatchingAccount(stored, current, 'delivery');
 }

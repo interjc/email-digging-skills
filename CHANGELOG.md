@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Sending account checks**. Delivery journals, test approvals and suppression cursors are bound to the provider account, and database-backed send commands tell users how to apply migration 0004.
 - **Local export and query**. Provider dry runs reserve their SQLite audit entry before publishing the CSV and remove the CSV if the audit commit fails. `query --out` holds the workspace lock and publishes its CSV by rename. Read-only queries accept unquoted Unicode CTE names.
 - **Database and masked output**. Commands refuse database paths that resolve outside the workspace. Masked exports restore the previous output if publishing `shape.json` fails. Shape summaries use each source’s latest import batch and attribute retained representative fields to the file that supplied them.
 

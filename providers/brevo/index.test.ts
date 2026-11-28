@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { test } from 'node:test';
 import { loadProvider, loadSender } from '../index.ts';
 import type { Delivery, DeliveryJournal, SenderContext } from '../../scripts/lib/types.ts';
 import { csvEmails } from './api.ts';
 import { sender } from './index.ts';
-import { API_KEY, mockBrevo, SENDER_EMAIL } from './test-fixture.ts';
+import { ACCOUNT_EMAIL, API_KEY, MASK_KEY, mockBrevo, SENDER_EMAIL } from './test-fixture.ts';
 
 const initial: DeliveryJournal = { state: 'pending', accepted_count: null, provider_ref: null, provider_state: {}, note: null };
 const recipients = [{ email: 'one@example.org', name: 'Example Name' }, { email: 'two@example.org', name: null }];
@@ -18,7 +19,8 @@ const delivery: Delivery = {
 const time = '2026-11-28T10:00:00.000Z';
 
 function context(mock: ReturnType<typeof mockBrevo>): SenderContext {
-  return { workspace: '/synthetic', env: { BREVO_API_KEY: API_KEY }, config: { folder_id: 39 }, fetch: mock.fetch, now: () => new Date(time), log: () => {} };
+  return { workspace: '/synthetic', env: { BREVO_API_KEY: API_KEY, MASK_HMAC_KEY: MASK_KEY },
+    config: { folder_id: 39 }, fetch: mock.fetch, now: () => new Date(time), log: () => {} };
 }
 
 test('Brevo loads as a Sender and Listmonk keeps its export capability', async () => {
@@ -37,10 +39,22 @@ test('Brevo preflight checks account, active sender, authenticated domain and co
   assert.equal(checks.daily_cap, 300);
   assert.equal(checks.sender_verified, true);
   assert.equal(checks.domain_authenticated, true);
+  assert.equal(checks.account_ref, createHmac('sha256', MASK_KEY).update(JSON.stringify(['brevo-account', ACCOUNT_EMAIL])).digest('hex'));
+  assert.doesNotMatch(JSON.stringify(checks), /owner@example\.org/);
   assert.deepEqual(mock.requests.map(({ path }) => path), ['/account', '/senders', '/senders/domains/example.org', '/contacts/attributes']);
   ctx.config.name_attribute = 'MISSING';
   assert.match((await sender.preflight(ctx, delivery.content)).problems.join(' '), /name attribute/);
   assert.ok((await sender.preflight(ctx, { ...delivery.content, scheduled_at: time })).problems.some((problem) => problem.includes('quiet-hours')));
+});
+
+test('Brevo preflight returns no account reference without the account email or masking key', async () => {
+  const mock = mockBrevo();
+  const ctx = context(mock);
+  mock.state.accountEmail = null;
+  assert.equal((await sender.preflight(ctx, delivery.content)).account_ref, null);
+  mock.state.accountEmail = ACCOUNT_EMAIL;
+  delete ctx.env.MASK_HMAC_KEY;
+  assert.equal((await sender.preflight(ctx, delivery.content)).account_ref, null);
 });
 
 test('Brevo retries a rate-limited read at most once and never retries sendNow', async () => {

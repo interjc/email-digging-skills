@@ -172,9 +172,13 @@ export async function main(argv = process.argv.slice(2), root = repoRoot(), deps
         workspace, env, config: Object.hasOwn(config.providers, provider) ? config.providers[provider]! : {},
         fetch: deps.fetch ?? globalThis.fetch, now, log: (line) => printText(line, process.stderr),
       };
-      return { sender, ctx };
+      return { sender, ctx, maskKey: source.MASK_HMAC_KEY };
     };
     try {
+      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations'").get() ||
+          !db.prepare("SELECT 1 FROM schema_migrations WHERE version = '0004_campaigns'").get()) {
+        throw new PreconditionError('Send requires database migration 0004_campaigns.', 'Run clean-and-merge to apply it.');
+      }
       if (command === 'pull') {
         const providers = db.prepare('SELECT DISTINCT provider FROM campaigns ORDER BY provider').all().map((row) => String(row.provider));
         const pulls = [];
@@ -226,9 +230,9 @@ export async function main(argv = process.argv.slice(2), root = repoRoot(), deps
       }
 
       const campaign = readCampaign(workspace, id!, config);
-      const { sender, ctx } = await senderFor(campaign.provider);
+      const { sender, ctx, maskKey } = await senderFor(campaign.provider);
       const operation = {
-        db, sender, ctx, config, campaign, resolver: deps.resolver ?? createTxtResolver(), maskKey: fileEnv().MASK_HMAC_KEY,
+        db, sender, ctx, config, campaign, resolver: deps.resolver ?? createTxtResolver(), maskKey,
       };
       if (command === 'plan') {
         const result = await planCampaign(operation);

@@ -1,4 +1,4 @@
-import { hash, normalizedAddress } from '../../scripts/lib/send/campaign.ts';
+import { hash, keyedHash, normalizedAddress } from '../../scripts/lib/send/campaign.ts';
 import type {
   Delivery, DeliveryContent, DeliveryJournal, DeliveryStatus, ProviderSuppression, RecipientOutcome,
   Sender, SenderContext, SenderPreflight, SuppressionReason,
@@ -27,7 +27,7 @@ function folderId(ctx: SenderContext): number | null {
 async function preflight(ctx: SenderContext, content: DeliveryContent): Promise<SenderPreflight> {
   const checks: SenderPreflight = {
     problems: [], warnings: [], daily_cap: null, credits_left: null,
-    sender_verified: null, domain_authenticated: null,
+    sender_verified: null, domain_authenticated: null, account_ref: null,
   };
   try {
     checks.daily_cap = dailyCap(ctx);
@@ -44,10 +44,18 @@ async function preflight(ctx: SenderContext, content: DeliveryContent): Promise<
     return checks;
   }
   const api = new BrevoApi(ctx);
-  const domain = content.from.email.split('@')[1]!;
   // Keep requests sequential so an account/authentication failure never triggers further reads.
   try {
     const account = await api.request('GET', '/account');
+    const email = typeof account.email === 'string' ? normalizedAddress(account.email) : null;
+    const key = ctx.env.MASK_HMAC_KEY;
+    if (email && key?.trim()) checks.account_ref = keyedHash(['brevo-account', email], key);
+    if (!key?.trim()) checks.problems.push('MASK_HMAC_KEY is missing. Run init-workspace.');
+    if (!email) checks.problems.push('Brevo did not report a usable account email.');
+    // Recovery and reconciliation use preflight with an empty sender to verify only the account.
+    if (!content.from.email) return checks;
+
+    const domain = content.from.email.split('@')[1]!;
     const plans = objects(account.plan ?? []);
     if (!plans.length) checks.warnings.push('Brevo did not report plan or credit details.');
     if (plans.length && plans.every((plan) => plan.type === 'free')) {
@@ -329,7 +337,7 @@ async function pullSuppressions(ctx: SenderContext, since: string | null): Promi
 }
 
 export const sender: Sender = {
-  name: 'brevo', envKeys: ['BREVO_API_KEY'], preflight, submit, pullSuppressions,
+  name: 'brevo', envKeys: ['BREVO_API_KEY', 'MASK_HMAC_KEY'], preflight, submit, pullSuppressions,
   async status(ctx, journal) {
     const api = new BrevoApi(ctx);
     const absent = () => statistics({ status: 'absent' });

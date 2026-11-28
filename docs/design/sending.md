@@ -54,7 +54,7 @@ sending:
     default: { email: news@your-domain.example, name: Your Name }
   test_recipients:            # aliases; addresses never go on the command line
     me: you@your-domain.example
-  quiet_hours: { start: "21:00", end: "08:00", tz: Asia/Tokyo }   # warning + scheduled time only
+  quiet_hours: { start: "21:00", end: "08:00", tz: Asia/Tokyo }   # Brevo refuses sends during this window
 providers:
   brevo:
     daily_cap: 300            # default: Brevo free plan
@@ -63,6 +63,9 @@ providers:
 ```
 
 `.env`: `BREVO_API_KEY`.
+
+Brevo preflight reports when quiet hours end and refuses to send during the window.
+Provider scheduling is tracked in [TODO](../TODO.md).
 
 ## Audience
 
@@ -103,7 +106,8 @@ both hashes and the batch sizes.
 | `send pull` | `pullSuppressions` since the last pull → `suppressions` (`source` = provider name), plus `sync_log` (`direction = pull`). |
 | `send cleanup <id> --confirm` | Calls `Sender.cleanup` for every batch and test with `reconciled_at` set (lists have a quota); records the updated journal. |
 
-Output is masked; `--json` for machine-readable output. Exit 2 when a gate refuses.
+Output is masked. Use `--json` for machine-readable output. Exit 2 when a gate refuses.
+Commands that use the database require migration 0004. Run `clean-and-merge` to apply it.
 
 ## Batches and thresholds
 
@@ -177,3 +181,11 @@ are marked in the adapter README.
 (migration 0004). `suppressions` rows from a pull use `source = <provider>`; merges never remove them.
 `mask-data` hashes `campaign_recipients.email`; `query` treats the campaign tables' ids, states, counts and
 timestamps as safe, and the email column as masked.
+
+Delivery journals, test approvals and suppression pull cursors carry an account reference. Brevo derives
+it from the account email returned by `GET /account` using HMAC-SHA256 keyed with `MASK_HMAC_KEY`.
+The reference stays the same when rotating the Brevo API key for the same account. Changing the
+account email or masking key changes the reference. Delivery operations refuse a mismatched reference,
+and a legacy delivery that needs provider access is marked `needs_human`. A legacy cursor requires
+human review. A test approval must match both the campaign content hash and the current account.
+Run `send test` again if there is no matching approval.

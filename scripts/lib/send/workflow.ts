@@ -9,9 +9,14 @@ import { audienceHash, batchHashes, batchSizes, getAudience } from './audience.t
 import type { AudienceRecipient } from './audience.ts';
 import { checkDns, checkOverrides, hash, HOUR, normalizedAddress, quietUntil } from './campaign.ts';
 import type { Campaign, TxtResolver } from './campaign.ts';
-import { batchesFor, ensureCampaign, initialState, latestPlan, readJournal, RESOLVED_NOT_SENT, saver, testsFor, transaction } from './records.ts';
+import {
+  batchesFor, ensureCampaign, initialState, latestPlan, readJournal, requireDeliveryAccount, RESOLVED_NOT_SENT,
+  saver, testsFor, transaction,
+} from './records.ts';
 import type { BatchRow, PlanRow, TestRow } from './records.ts';
-import { hasVerifiedSend, pullSuppressions, reconcile, requireTerminal } from './reconcile.ts';
+import {
+  currentAccount, hasVerifiedSend, pullSuppressions, reconcile, requireAccountRef, requireTerminal, suppressionCursor,
+} from './reconcile.ts';
 
 export interface Sending {
   db: DatabaseSync;
@@ -29,7 +34,8 @@ async function preflight(run: Sending) {
   const checks = await sender.preflight(ctx, content);
   validatePreflight(checks);
   // With no credentials, a local-only plan still works without making any network request.
-  const dns = sender.envKeys.length > 0 && sender.envKeys.every((key) => !ctx.env[key])
+  const credentials = sender.envKeys.filter((key) => key !== 'MASK_HMAC_KEY');
+  const dns = credentials.length > 0 && credentials.every((key) => !ctx.env[key])
     ? [] : await checkDns(content, resolver);
   const scheduled = content.scheduled_at ? [`Quiet hours end at ${content.scheduled_at}.`] : [];
   return {
@@ -213,8 +219,10 @@ export async function testCampaign(run: Sending, aliases: string[]) {
   const now = ctx.now().toISOString();
   ensureCampaign(db, campaign, now);
   const unfinished = testsFor(db, campaign.id).find((row) => !['submitted', 'failed', 'needs_human'].includes(row.state));
+  const { content, checks } = await preflight(run);
+  const accountRef = requireAccountRef(checks);
   if (unfinished) {
-    requireTerminal(unfinished);
+    requireDeliveryAccount(db, unfinished, accountRef, ctx.now);
     if (unfinished.state === 'send_requested') {
       throw new PreconditionError('The preceding test has an unresolved send request.', 'Run send status to recover its provider state.');
     }
@@ -222,13 +230,12 @@ export async function testCampaign(run: Sending, aliases: string[]) {
       throw new PreconditionError('An unfinished test has different inputs.', 'Repeat the original test to resume its journal.');
     }
   }
-  const { content, checks } = await preflight(run);
   requirePreflight(checks);
   requireAllowance(run, recipients.length, checks);
   const row = unfinished ?? transaction(db, () => {
     const id = Number(db.prepare('SELECT COALESCE(MAX(id), 0) + 1 AS id FROM campaign_tests').get()!.id);
     const name = `${configuredPrefix(ctx.config)}-${campaign.id}-t${id}`;
-    const state = initialState({ name, input_hash: deliveryHash(run, recipients) });
+    const state = initialState({ name, input_hash: deliveryHash(run, recipients) }, accountRef);
     db.prepare(`
       INSERT INTO campaign_tests (id, campaign_id, content_hash, state, provider_state, recipients, created_at, updated_at)
       VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)`).run(id, campaign.id, campaign.contentHash, state, recipients.length, now, now);
@@ -237,7 +244,7 @@ export async function testCampaign(run: Sending, aliases: string[]) {
   return { ...await submit(run, row, content, recipients), test: row.id };
 }
 
-function requireSpacing(run: Sending, prior: BatchRow): void {
+function requireSpacing(run: Sending, prior: BatchRow, accountRef: string): void {
   const { db, ctx, sender } = run;
   const hours = prior.batch_no === 1 ? 48 : 24;
   if (!prior.requested_at || ctx.now().getTime() - Date.parse(prior.requested_at) < hours * HOUR) {
@@ -245,7 +252,8 @@ function requireSpacing(run: Sending, prior: BatchRow): void {
   }
   const pulled = db.prepare(`
     SELECT 1 FROM sync_log WHERE provider = ? AND direction = 'pull' AND dry_run = 0
-      AND status = 'ok' AND started_at > ? LIMIT 1`).get(sender.name, prior.requested_at);
+      AND status = 'ok' AND started_at > ? AND json_extract(counts, '$.account_ref') = ? LIMIT 1`)
+    .get(sender.name, prior.requested_at, accountRef);
   if (!pulled) throw new PreconditionError('No suppression pull ran after the previous batch.', 'Run send pull after the previous send.');
 }
 
@@ -280,6 +288,16 @@ function hasCompletedStrictCampaign(db: DatabaseSync): boolean {
   return false;
 }
 
+function requireTestApproval(run: Sending, accountRef: string): void {
+  if (!run.db.prepare(`
+    SELECT 1 FROM campaign_tests WHERE campaign_id = ? AND content_hash = ? AND state = 'submitted'
+      AND json_extract(provider_state, '$.account_ref') = ? LIMIT 1`)
+    .get(run.campaign.id, run.campaign.contentHash, accountRef)) {
+    throw new PreconditionError('No submitted test matches this content hash and provider account.',
+      'Run send test again with the current content and account.');
+  }
+}
+
 export async function runCampaign(run: Sending, planId: string, count: number) {
   const { db, campaign, ctx, sender } = run;
   const plan = latestPlan(db, campaign.id);
@@ -294,11 +312,6 @@ export async function runCampaign(run: Sending, planId: string, count: number) {
   if (campaign.list === 'not_blocked' && !hasCompletedStrictCampaign(db)) {
     throw new PreconditionError('Complete a strict campaign without a halt before sending a not_blocked campaign.');
   }
-  if (!db.prepare("SELECT 1 FROM campaign_tests WHERE campaign_id = ? AND content_hash = ? AND state = 'submitted' LIMIT 1")
-    .get(campaign.id, campaign.contentHash)) {
-    throw new PreconditionError('No submitted test matches this content hash.', 'Run send test with the current content.');
-  }
-
   const existing = batchesFor(db, campaign.id);
   const current = existing.at(-1);
   const released = current?.state === 'failed' && current.note === RESOLVED_NOT_SENT ? current : undefined;
@@ -310,6 +323,11 @@ export async function runCampaign(run: Sending, planId: string, count: number) {
   if (released && readJournal(released).local.resolved_plan_file === plan.plan_file) {
     throw new PreconditionError('Make a new plan after resolving a batch as not sent.');
   }
+  const delivery = unfinished?.state === 'send_requested' ? null : await preflight(run);
+  const accountRef = delivery ? requireAccountRef(delivery.checks) : await currentAccount(sender, ctx);
+  if (unfinished) requireDeliveryAccount(db, unfinished, accountRef, ctx.now);
+  requireTestApproval(run, accountRef);
+
   const number = (unfinished ?? released)?.batch_no ?? (current?.batch_no ?? 0) + 1;
   const details = readPlan(ctx.workspace, plan);
   const index = number - details.first_batch;
@@ -317,25 +335,27 @@ export async function runCampaign(run: Sending, planId: string, count: number) {
   const size = sizes[index];
   if (size === undefined || index < 0) throw new PreconditionError('There are no more batches in this plan.');
   if (count !== size) throw new PreconditionError(`Confirmation count must equal the next batch size (${size}).`);
-  if (unfinished?.state === 'send_requested') {
-    return { ...await submit(run, unfinished, campaign.content, []), batch: number, plan_id: plan.id };
+  if (!delivery) {
+    return { ...await submit(run, unfinished!, campaign.content, []), batch: number, plan_id: plan.id };
   }
+  const { content, checks } = delivery;
+  // Reject an incompatible cursor before reconciliation can request provider report exports.
+  suppressionCursor(db, sender.name, accountRef);
   const prior = unfinished || released ? existing.at(-2) : current;
   if (prior) {
-    const status = await reconcile(db, sender, ctx, recorded, false);
+    const status = await reconcile(db, sender, ctx, recorded, { complete: false, accountRef });
     if (status.status === 'halted') throw new PreconditionError('This campaign is halted.');
     const previous = status.batches.find((entry) => entry.batch_no === prior.batch_no);
     if (!previous || !hasVerifiedSend(previous)) {
       throw new PreconditionError('The previous batch must be reconciled with a positive provider sent count.');
     }
-    requireSpacing(run, prior);
+    requireSpacing(run, prior, accountRef);
   }
 
   const key = requireMaskKey(run);
-  const { content, checks } = await preflight(run);
   requirePreflight(checks);
   requireAllowance(run, size, checks);
-  await pullSuppressions(db, sender, ctx);
+  await pullSuppressions(db, sender, ctx, accountRef);
   checkOverrides(db, ctx.workspace);
   const audience = getAudience(db, campaign, ctx.now());
   const queued = unfinished ? queuedAddresses(db, unfinished) : null;
@@ -347,7 +367,7 @@ export async function runCampaign(run: Sending, planId: string, count: number) {
     const attempt = released ? (readJournal(released).local.attempt ?? 1) + 1 : 1;
     const suffix = attempt === 1 ? '' : `-a${attempt}`;
     const name = `${configuredPrefix(ctx.config)}-${campaign.id}-b${number}-${plan.id.slice(0, 8)}${suffix}`;
-    const state = initialState({ name, input_hash: deliveryHash(run, recipients), attempt });
+    const state = initialState({ name, input_hash: deliveryHash(run, recipients), attempt }, accountRef);
     if (released) {
       db.prepare(`
         UPDATE campaign_batches SET plan_id = ?, content_hash = ?, planned_count = ?, state = 'pending', provider_state = ?,

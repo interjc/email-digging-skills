@@ -1,7 +1,7 @@
-import { createHmac } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { maskEmail } from '../mask.ts';
 import { LIST_VIEWS } from '../query.ts';
+import { keyedHash } from './campaign.ts';
 import type { Campaign } from './campaign.ts';
 
 export interface AudienceRecipient {
@@ -22,7 +22,7 @@ interface Candidate extends AudienceRecipient {
 
 export function audienceHash(recipients: Array<{ email: string }>, key: string): string {
   const emails = recipients.map(({ email }) => email).sort();
-  return createHmac('sha256', key).update(JSON.stringify(emails)).digest('hex');
+  return keyedHash(emails, key);
 }
 
 function sixMonthsBefore(now: Date): number {
