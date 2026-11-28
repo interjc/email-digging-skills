@@ -33,6 +33,7 @@ Back to the [board](README.md). Dates are absolute (YYYY-MM-DD). Acceptance numb
 
 <!-- this session only: external teams allowed, confidentiality levels in use, "for now" preferences.
      The compute plan, quota ledger and usage log live in the local compute files (compute-config.mjs show), not here. -->
+- 2026-11-28 (user, for now): route almost all delegable work to the two GPT providers, gpt-leon first (its membership ends 2026-11-29), gpt-yoko in parallel and after. Director-only work stays in-house (merge logic, consent, contracts, real-workspace runs).
 - 2026-11-26: global compute plan and T3 harness overlay, no session overrides; preferences review: keep (user: "我想用全局的委派规则").
 
 ## User decisions
