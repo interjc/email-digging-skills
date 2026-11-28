@@ -280,3 +280,28 @@ test('D37: tags preset counts, sendable --tag filter and count, contact_tags rea
     db.close();
   }
 });
+
+test('campaign query preserves delivery ids and hashes while masking addresses and provider journals', () => {
+  const db = openDb(':memory:');
+  try {
+    migrate(db, migrations);
+    db.exec(`
+      INSERT INTO campaigns VALUES ('launch', 'brevo', 'strict', 'halted', 'private reason', '2026', '2026');
+      INSERT INTO campaign_plans VALUES ('planid', 'launch', 'contenthash', 'audiencehash', 1, '[1]', 'plan.json', '2026');
+      INSERT INTO campaign_tests (campaign_id, content_hash, state, provider_state, recipients, note, created_at, updated_at)
+        VALUES ('launch', 'contenthash', 'submitted', '{"secret":"journal"}', 1, 'private test', '2026', '2026');
+      INSERT INTO campaign_recipients VALUES ('launch', 'alice@example.org', NULL, 1, 'submitted', 'private outcome', '2026');
+    `);
+    const sql = `SELECT c.id, c.status AS campaign_status, c.halt_reason, p.content_hash, p.batches,
+      t.state, t.provider_state, t.note AS test_note, r.email AS address, r.note AS recipient_note
+      FROM campaigns c JOIN campaign_plans p ON p.campaign_id = c.id
+      JOIN campaign_tests t ON t.campaign_id = c.id JOIN campaign_recipients r ON r.campaign_id = c.id`;
+    assert.deepEqual(executeQuery(db, { sql }, 10), { rows: [{
+      id: 'launch', campaign_status: 'halted', halt_reason: '<redacted>', content_hash: 'contenthash',
+      batches: '[1]', state: 'submitted', provider_state: '<redacted>', test_note: '<redacted>',
+      address: 'a***@e***e.org', recipient_note: '<redacted>',
+    }] });
+  } finally {
+    db.close();
+  }
+});

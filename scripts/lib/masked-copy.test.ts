@@ -186,3 +186,41 @@ test('masked copy is deterministic, preserves constraints, and never copies raw 
   copyHashed.close();
   assert.deepEqual(fs.readFileSync(layout.dbPath), originals, 'main database is untouched');
 });
+
+test('campaign copy pseudonymizes recipients and strips notes and journals while keeping reconciliation dates', (t) => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'mask-campaign-test-'));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const layout = workspaceLayout(ws);
+  for (const dir of layoutDirs(layout)) fs.mkdirSync(dir, { recursive: true });
+  const source = openDb(layout.dbPath);
+  migrate(source, migrations);
+  source.exec(`
+    INSERT INTO campaigns VALUES ('launch', 'brevo', 'strict', 'halted', 'private reason', '2026', '2026');
+    INSERT INTO campaign_plans VALUES ('planid', 'launch', 'contenthash', 'audiencehash', 1, '[1]', 'plan.json', '2026');
+    INSERT INTO campaign_tests (campaign_id, content_hash, state, provider_state, recipients, note, reconciled_at, created_at, updated_at)
+      VALUES ('launch', 'contenthash', 'submitted', '{"secret":"test journal"}', 1, 'private test', '2026-12-01', '2026', '2026');
+    INSERT INTO campaign_batches (campaign_id, batch_no, plan_id, content_hash, planned_count, state, provider_state, note, reconciled_at, created_at, updated_at)
+      VALUES ('launch', 1, 'planid', 'contenthash', 1, 'submitted', '{"secret":"batch journal"}', 'private batch', '2026-12-02', '2026', '2026');
+    INSERT INTO campaign_recipients VALUES ('launch', 'alice@example.org', NULL, 1, 'submitted', 'private outcome', '2026');
+  `);
+  source.close();
+  const key = 'fixture-mask-key';
+  const { masked_db } = writeMaskedCopy(layout, migrations, { key, keepDomain: true, shape: false });
+  const copy = openDb(masked_db, { readonly: true });
+  try {
+    assert.deepEqual(copy.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.equal(copy.prepare('SELECT halt_reason FROM campaigns').get()?.halt_reason, '');
+    assert.equal(copy.prepare('SELECT content_hash FROM campaign_plans').get()?.content_hash, 'contenthash');
+    for (const [table, date] of [['campaign_tests', '2026-12-01'], ['campaign_batches', '2026-12-02']]) {
+      const row = copy.prepare(`SELECT provider_state, note, reconciled_at FROM ${table}`).get();
+      assert.equal(row?.provider_state, '{}');
+      assert.equal(row?.note, '');
+      assert.equal(row?.reconciled_at, date);
+    }
+    const recipient = copy.prepare('SELECT email, note FROM campaign_recipients').get();
+    assert.equal(recipient?.email, hmacLocalPart('alice@example.org', key));
+    assert.equal(recipient?.note, '');
+  } finally {
+    copy.close();
+  }
+});

@@ -160,7 +160,7 @@ One row per imported file per run. The merge appends entries even when the file 
 ### `sync_log`
 
 One row per provider operation, written by provider tooling, not by the merge. This is an
-append-only log. Phase 1 has a Listmonk dry-run CSV export only; it makes no provider API calls.
+append-only log. It records local Listmonk export previews and Brevo suppression pulls.
 
 | Column | Meaning |
 |---|---|
@@ -172,6 +172,26 @@ append-only log. Phase 1 has a Listmonk dry-run CSV export only; it makes no pro
 | `finished_at` | Operation finish time, if available. |
 | `counts` | JSON object of operation counts. Defaults to `{}`. |
 | `status` | `running`, `ok` or `failed`. |
+
+### Campaign delivery
+
+The [campaign migration](../schema/migrations/0004_campaigns.sql) records sending
+history independently of the contact merge. The campaign ID refers to the
+human-owned campaign directory. The database stores hashes and states alongside
+per-recipient records.
+
+| Table | Key and records |
+|---|---|
+| `campaigns` | Campaign ID, provider, list, lifecycle status, halt reason and timestamps. |
+| `campaign_plans` | Plan ID derived from the campaign ID, content hash, audience hash and batch sizes. Stores the counts, sizes and relative path to the address-free plan file. |
+| `campaign_tests` | Numeric test ID, campaign and content hash, recipient count, provider journal and reconciliation time. |
+| `campaign_batches` | Campaign ID and batch number, plan and content hash, planned and accepted counts, provider journal, request time and reconciliation time. |
+| `campaign_recipients` | Campaign ID and normalized email, local contact ID, batch number, outcome and update time. |
+
+Pulls append provider blocks to `suppressions` with `source = <provider>` and log the
+pull in `sync_log` with `direction = pull` and `dry_run = 0`. The unique suppression
+key makes repeated pulls idempotent. Contact merges preserve provider blocks. See
+the [sending design](design/sending.md) for the journal states and commands.
 
 ## Merge lifecycle
 
@@ -194,6 +214,7 @@ confirmation and is not part of Phase 1.
 `imports.encoding` is `n/a` for XLSX and SQLite files. When a source directory is removed
 entirely, its `sources`, `contact_sources`, `consents` and `rejected_rows` rows stay and the
 report warns; removing them is a separate, confirmed operation (not in Phase 1).
+
 
 ## Views
 

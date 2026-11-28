@@ -22,7 +22,7 @@
 - 数据源接入、编码与表头探测、疑似重复导出文件识别（`add-source`）。
 - 邮箱规范化、多邮箱单元格拆分、角色邮箱与域名拼写疑似错误标记、日期与同意词解析、基于 DuckDB 的 Parquet 中间层暂存、带自动备份的 SQLite 单事务合并，以及脱敏 Markdown/JSON 清洗报告（`clean-and-merge`）。
 - 待人工裁决项汇总（`review-report`）、只读脱敏 SQL 与预设查询（`query-list`）、基于 HMAC-SHA256 的可分享脱敏副本生成（`mask-data`）。
-- 下游发信平台插件接口（`providers/`）及 **Listmonk 本地 dry-run CSV 导出**（`export-to-provider`）。真实 API 推送（`--apply`）、退订/退信回流拉取、付费邮箱有效性验证服务对接及本地可视化管理界面（`apps/`）留待后续阶段实现。
+- 下游平台插件接口（`providers/`）支持 **Brevo 营销邮件发送**和 **Listmonk 本地 CSV 导出**。Listmonk API、邮箱验证和本地管理界面见[路线图](docs/TODO.md)。
 
 ## 运行环境要求
 
@@ -91,6 +91,7 @@ node scripts/export.ts --workspace workspace/.demo --provider listmonk
 | 5 | [`query-list`](skills/query-list/SKILL.md) | `node scripts/query.ts --preset <name>` / `--sql "<SELECT …>"` | 对主库执行只读脱敏查询（内置 `sources`、`overlap`、`only-in`、`sendable`、`domains`、`status`、`consent`、`orphaned` 或自定义 `SELECT`），支持 `--out` 导出本地 CSV。 |
 | 6 | [`mask-data`](skills/mask-data/SKILL.md) | `node scripts/mask-data.ts [--hash-domain] [--shape]` | 在 `workspace/output/masked/` 下生成 HMAC 假名化的 SQLite 副本（`mail-list-masked.sqlite`）及可选的数据形状摘要 `shape.json`。 |
 | 7 | [`export-to-provider`](skills/export-to-provider/SKILL.md) | `node scripts/export.ts --provider listmonk` | 在 `workspace/output/exports/` 下生成 Listmonk 本地 dry-run 导入 CSV（默认使用 `strict` 严格名单）并记录 `sync_log`。 |
+| 8 | [`send-campaign`](skills/send-campaign/SKILL.md) | `node scripts/send.ts plan <id>` | 生成发送计划、发送测试邮件、按人工确认分批通过 Brevo 发信、核对结果并拉取屏蔽名单。 |
 
 详细规则文档见 [`docs/`](docs/README.md)（英文）：
 - [数据库表结构与视图说明](docs/schema.md)

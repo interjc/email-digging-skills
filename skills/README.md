@@ -12,6 +12,7 @@ Each pipeline step is packaged as a vendor-neutral agent skill backed by a CLI s
 6. [`query-list`](query-list/SKILL.md) — Runs read-only preset or custom `SELECT` queries against `mail-list.sqlite` with fail-closed output masking, or exports full rows locally with `--out`.
 7. [`mask-data`](mask-data/SKILL.md) — Generates an HMAC-SHA256 pseudonymized SQLite copy (`mail-list-masked.sqlite`) and optional `shape.json` under `workspace/output/masked/`.
 8. [`export-to-provider`](export-to-provider/SKILL.md) — Writes a local dry-run subscriber CSV under `workspace/output/exports/` for a configured provider (Listmonk in Phase 1) and logs `sync_log`.
+9. [`send-campaign`](send-campaign/SKILL.md) — Plans, tests, sends and reconciles approved campaign batches through a configured Sender.
 
 ## Agent discovery
 

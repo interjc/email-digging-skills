@@ -216,13 +216,27 @@ const SAFE_COLUMNS = new Set([
   'imports.rows_read', 'imports.imported_at',
   'sync_log.id', 'sync_log.provider', 'sync_log.direction', 'sync_log.dry_run', 'sync_log.started_at',
   'sync_log.finished_at', 'sync_log.counts', 'sync_log.status',
+  'campaigns.id', 'campaigns.provider', 'campaigns.list', 'campaigns.status', 'campaigns.created_at', 'campaigns.updated_at',
+  'campaign_plans.id', 'campaign_plans.campaign_id', 'campaign_plans.content_hash', 'campaign_plans.audience_hash',
+  'campaign_plans.audience_count', 'campaign_plans.batches', 'campaign_plans.created_at',
+  'campaign_tests.id', 'campaign_tests.campaign_id', 'campaign_tests.content_hash', 'campaign_tests.state',
+  'campaign_tests.provider_ref', 'campaign_tests.recipients', 'campaign_tests.reconciled_at', 'campaign_tests.created_at', 'campaign_tests.updated_at',
+  'campaign_batches.campaign_id', 'campaign_batches.batch_no', 'campaign_batches.plan_id', 'campaign_batches.content_hash',
+  'campaign_batches.planned_count', 'campaign_batches.accepted_count', 'campaign_batches.state', 'campaign_batches.provider_ref',
+  'campaign_batches.requested_at', 'campaign_batches.reconciled_at', 'campaign_batches.created_at', 'campaign_batches.updated_at',
+  'campaign_recipients.campaign_id', 'campaign_recipients.contact_id', 'campaign_recipients.batch_no',
+  'campaign_recipients.status', 'campaign_recipients.updated_at',
 ]);
-const EMAIL_COLUMNS = new Set(['contacts.email', 'contacts.suggested_email', 'contact_sources.raw_email', 'suppressions.email']);
+const EMAIL_COLUMNS = new Set(['contacts.email', 'contacts.suggested_email', 'contact_sources.raw_email', 'suppressions.email', 'campaign_recipients.email']);
 const NAME_COLUMNS = new Set(['contacts.name']);
 const JSON_COLUMNS = new Set(['contact_sources.raw_fields', 'consents.evidence']);
 /** JSON columns without personal data (flag names, file names, counts): parsed, strings address-sanitized. */
 const SAFE_JSON_COLUMNS = new Set(['contacts.flags', 'contact_sources.files', 'sync_log.counts']);
-const REDACTED_COLUMNS = new Set(['suppressions.note', 'rejected_rows.raw_value']);
+const REDACTED_COLUMNS = new Set([
+  'suppressions.note', 'rejected_rows.raw_value', 'campaigns.halt_reason',
+  'campaign_tests.provider_state', 'campaign_tests.note', 'campaign_batches.provider_state',
+  'campaign_batches.note', 'campaign_recipients.note',
+]);
 
 export interface ColumnOrigin { table: string | null; column: string | null }
 

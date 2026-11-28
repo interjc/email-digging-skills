@@ -14,3 +14,16 @@ Add `providers/<name>/index.ts` with a default export implementing `Provider` fr
   may contain full values. Do not make provider writes or send mail in a dry run.
 - The Phase 1 export command records each attempted push in `sync_log`; do not write
   duplicate audit entries in the adapter. `--apply` is intentionally unavailable.
+
+## Campaign sending
+
+A provider can also export a named `sender` implementing
+[`Sender`](../scripts/lib/types.ts). The sending CLI owns recipient selection,
+approval gates, journaling and suppression storage. The adapter declares its
+environment keys, performs provider preflight, advances the delivery journal,
+reports results, pulls account blocks and cleans up reconciled delivery lists.
+The core stores its own delivery metadata under the reserved `_local` journal key.
+
+Use [Brevo](brevo/README.md) for campaign sending and Listmonk for local CSV exports.
+A provider can implement either capability independently. See the
+[sending design](../docs/design/sending.md) for which calls require approval.

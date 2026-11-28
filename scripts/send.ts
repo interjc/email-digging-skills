@@ -1,0 +1,200 @@
+import { loadSender } from '../providers/index.ts';
+import { parseCliArgs, printWarnings, runCli } from './lib/cli.ts';
+import { loadConfig } from './lib/config.ts';
+import { openDb } from './lib/db.ts';
+import { loadEnv } from './lib/env.ts';
+import { PreconditionError } from './lib/errors.ts';
+import { withWorkspaceLock } from './lib/lock.ts';
+import { repoRoot, requireWorkspace } from './lib/paths.ts';
+import { printJson, printText } from './lib/query.ts';
+import { CAMPAIGN_ID, createTxtResolver, readCampaign } from './lib/send/campaign.ts';
+import type { TxtResolver } from './lib/send/campaign.ts';
+import { savedCampaign } from './lib/send/records.ts';
+import { cleanup, pullSuppressions, reconcile, resolveCampaign, resolveDelivery } from './lib/send/reconcile.ts';
+import type { Resolution } from './lib/send/reconcile.ts';
+import { planCampaign, runCampaign, testCampaign } from './lib/send/workflow.ts';
+import type { SenderContext } from './lib/types.ts';
+
+interface SendDependencies {
+  fetch?: typeof fetch;
+  resolver?: TxtResolver;
+  now?: () => Date;
+  loadSender?: typeof loadSender;
+  env?: SenderContext['env'];
+}
+
+const ALIAS = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const COMMANDS = ['plan', 'test', 'run', 'status', 'pull', 'cleanup', 'resolve'] as const;
+const RESOLUTION_USAGE = 'Choose --batch <n> or --test <n> with --as sent|not-sent, or use --campaign resume|cancel.';
+type Command = typeof COMMANDS[number];
+
+function positiveInteger(value: unknown): number | undefined {
+  const count = typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : NaN;
+  return Number.isSafeInteger(count) ? count : undefined;
+}
+
+function resolutionFor(values: Record<string, unknown>): Resolution {
+  const batch = positiveInteger(values.batch);
+  const test = positiveInteger(values.test);
+  const action = values.campaign;
+  const as = values.as;
+  if (values.batch === undefined && values.test === undefined && as === undefined && (action === 'resume' || action === 'cancel')) {
+    return { campaign: action };
+  }
+  if (action === undefined && (as === 'sent' || as === 'not-sent')) {
+    if (batch !== undefined && values.test === undefined) return { batch, as };
+    if (test !== undefined && values.batch === undefined) return { test, as };
+  }
+  throw new PreconditionError(RESOLUTION_USAGE);
+}
+
+export async function main(argv = process.argv.slice(2), root = repoRoot(), deps: SendDependencies = {}): Promise<void> {
+  let commandIndex = 0;
+  while (argv[commandIndex] === '--workspace' || argv[commandIndex]?.startsWith('--workspace=') || argv[commandIndex] === '--json') {
+    commandIndex += argv[commandIndex] === '--workspace' ? 2 : 1;
+  }
+  const name = argv[commandIndex];
+  const args = [...argv.slice(0, commandIndex), ...argv.slice(commandIndex + 1)];
+  if (!COMMANDS.includes(name as Command)) throw new Error('Usage: send <plan|test|run|status|pull|cleanup|resolve> [campaign id] [options]');
+  const command = name as Command;
+  const options: Parameters<typeof parseCliArgs>[1] = command === 'run' ? { plan: { type: 'string' }, confirm: { type: 'string' } } as const
+    : command === 'test' ? { to: { type: 'string' }, confirm: { type: 'boolean' } } as const
+    : command === 'resolve' ? {
+      batch: { type: 'string' }, test: { type: 'string' }, as: { type: 'string' },
+      campaign: { type: 'string' }, confirm: { type: 'boolean' },
+    } as const
+    : command === 'cleanup' ? { confirm: { type: 'boolean' } } as const : {};
+  const { values, positionals } = (() => {
+    try {
+      return parseCliArgs(args, options);
+    } catch (err) {
+      if (command === 'run' && err instanceof Error && /--(?:confirm|plan).*argument missing/i.test(err.message)) {
+        throw new PreconditionError('send run requires --plan <plan id> and --confirm <next batch count>.');
+      }
+      if (command === 'resolve' && err instanceof Error && /--(?:batch|test|as|campaign).*argument missing/i.test(err.message)) {
+        throw new PreconditionError(RESOLUTION_USAGE);
+      }
+      throw err;
+    }
+  })();
+  const opts = { workspace: values.workspace as string | undefined, repoRoot: root };
+  const { workspace, layout, warnings } = requireWorkspace(opts);
+  printWarnings(warnings);
+  const [id] = positionals;
+  if (command === 'pull' ? positionals.length !== 0 : positionals.length !== 1 || !CAMPAIGN_ID.test(id!)) {
+    throw new PreconditionError(command === 'pull' ? 'send pull takes no campaign id.' : 'Supply one valid campaign id.');
+  }
+  if ((command === 'test' || command === 'cleanup' || command === 'resolve') && values.confirm !== true) {
+    throw new PreconditionError(`send ${command} requires --confirm after human approval.`);
+  }
+  const count = positiveInteger(values.confirm);
+  if (command === 'run' && (count === undefined || typeof values.plan !== 'string' || !/^[a-f0-9]{16}$/.test(values.plan))) {
+    throw new PreconditionError('send run requires --plan <plan id> and --confirm <next batch count>.');
+  }
+  const resolution = command === 'resolve' ? resolutionFor(values) : null;
+  const aliases = typeof values.to === 'string' ? values.to.split(',') : [];
+  if (command === 'test' && (!aliases.length || aliases.some((alias) => !ALIAS.test(alias)))) {
+    throw new PreconditionError('Use --to with comma-separated configured aliases.');
+  }
+
+  await withWorkspaceLock(workspace, `send ${command}`, async () => {
+    const config = loadConfig({ ...opts, workspace });
+    const db = openDb(layout.dbPath);
+    const now = deps.now ?? (() => new Date());
+    const fileEnv = () => deps.env ?? loadEnv(root);
+    const senderFor = async (provider: string) => {
+      const sender = await (deps.loadSender ?? loadSender)(provider);
+      const source = fileEnv();
+      const env = Object.fromEntries(sender.envKeys.map((key) => [key, Object.hasOwn(source, key) ? source[key] : undefined]));
+      const ctx: SenderContext = {
+        workspace, env, config: Object.hasOwn(config.providers, provider) ? config.providers[provider]! : {},
+        fetch: deps.fetch ?? globalThis.fetch, now, log: (line) => printText(line, process.stderr),
+      };
+      return { sender, ctx };
+    };
+    try {
+      if (command === 'pull') {
+        const providers = db.prepare('SELECT DISTINCT provider FROM campaigns ORDER BY provider').all().map((row) => String(row.provider));
+        const pulls = [];
+        for (const provider of providers.length ? providers : ['brevo']) {
+          const { sender, ctx } = await senderFor(provider);
+          pulls.push(await pullSuppressions(db, sender, ctx));
+        }
+        if (values.json) printJson(pulls);
+        else for (const pull of pulls) printText(`${pull.provider} suppression pull added ${pull.added} of ${pull.received} entries (${pull.invalid} invalid).`);
+        return;
+      }
+      if (resolution) {
+        const recorded = savedCampaign(db, id!);
+        if ('campaign' in resolution) {
+          const result = resolveCampaign(db, recorded, resolution.campaign, now());
+          if (values.json) printJson(result);
+          else printText(`${result.campaign} is ${result.status}.`);
+        } else {
+          const { sender, ctx } = await senderFor(recorded.provider);
+          const result = await resolveDelivery(db, sender, ctx, id!, resolution);
+          if (values.json) printJson(result);
+          else printText(`${result.campaign} ${'batch' in resolution ? `batch ${resolution.batch}` : `test ${resolution.test}`} resolved as ${resolution.as}.`);
+        }
+        return;
+      }
+      if (command === 'cleanup' || command === 'status') {
+        const recorded = savedCampaign(db, id!);
+        const { sender, ctx } = await senderFor(recorded.provider);
+        if (command === 'cleanup') {
+          const result = await cleanup(db, sender, ctx, id!);
+          if (values.json) printJson(result);
+          else printText(`${result.campaign} checked ${result.reconciled} reconciled deliveries for cleanup.`);
+        } else {
+          const result = await reconcile(db, sender, ctx, recorded);
+          if (values.json) printJson(result);
+          else {
+            printText(`${result.campaign} is ${result.status}. ${result.sent} sent.`);
+            for (const [event, rate] of Object.entries(result.rates)) {
+              printText(`${event}: ${rate === null ? 'unavailable' : (rate * 100).toFixed(2) + '%'}`);
+            }
+            for (const batch of result.batches) {
+              printText(`Batch ${batch.batch_no} ${batch.state}${batch.reconciled_at ? ' (reconciled)' : ''}.`);
+              if (batch.note) printText(`Batch ${batch.batch_no} provider list membership differs from the recorded count.`);
+            }
+            for (const test of result.tests) printText(`Test ${test.id}: ${test.state}${test.reconciled ? ' (reconciled)' : ''}`);
+          }
+        }
+        return;
+      }
+
+      const campaign = readCampaign(workspace, id!, config);
+      const { sender, ctx } = await senderFor(campaign.provider);
+      const operation = {
+        db, sender, ctx, config, campaign, resolver: deps.resolver ?? createTxtResolver(), maskKey: fileEnv().MASK_HMAC_KEY,
+      };
+      if (command === 'plan') {
+        const result = await planCampaign(operation);
+        if (values.json) printJson(result);
+        else {
+          printText(`${result.campaign} plan ${result.plan_id} for ${result.counts.audience} recipients on ${result.list}.`);
+          printText(`Content hash ${result.content_hash}`);
+          printText(`Audience hash ${result.audience_hash}`);
+          for (const [index, size] of result.batches.entries()) {
+            const batch = result.first_batch + index;
+            printText(`Batch ${batch}: ${size}${batch === result.next_batch ? ' (next)' : ''}`);
+          }
+          printJson(result.counts);
+          if (result.samples.length) printText(`Masked samples: ${result.samples.join(', ')}`);
+          for (const problem of result.preflight.problems) printText(`Preflight problem: ${problem}`);
+          for (const warning of result.preflight.warnings) printText(`Warning: ${warning}`);
+          printText(result.plan_file);
+        }
+      } else {
+        const result = command === 'test'
+          ? await testCampaign(operation, aliases) : await runCampaign(operation, values.plan as string, count!);
+        if (values.json) printJson(result);
+        else printText(`${result.campaign} ${command} ${result.state} for ${result.recipients} recipients.`);
+      }
+    } finally {
+      db.close();
+    }
+  });
+}
+
+if (import.meta.main) await runCli(main);
