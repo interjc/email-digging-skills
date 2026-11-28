@@ -51,6 +51,7 @@ files with the `.ts` extension, shared types come from `scripts/lib/types.ts`.
 
 - Requirements (Chinese): [docs/init/REQUIREMENTS.md](docs/init/REQUIREMENTS.md)
 - Phase 1 design, decisions and module map: [docs/design/phase-1.md](docs/design/phase-1.md)
+- Sending design (D39): [docs/design/sending.md](docs/design/sending.md); open work: [docs/TODO.md](docs/TODO.md)
 - Specs: [docs/schema.md](docs/schema.md), [docs/cleaning-rules.md](docs/cleaning-rules.md),
   [docs/consent-policy.md](docs/consent-policy.md), [docs/masking.md](docs/masking.md),
   [docs/meta-template.md](docs/meta-template.md)

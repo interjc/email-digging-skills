@@ -8,13 +8,13 @@ Planned work that is not scheduled yet. In-flight work is on the team board
 - **Listmonk live import** (`export --provider listmonk --apply`, `pullSuppressions`). Today Listmonk is a
   local dry-run CSV only (`providers/listmonk/`). Deferred 2026-11-28: the maintainer may not run Listmonk;
   sending goes through a sending provider first (see "Sending" below). Keep the dry-run export working.
-- Amazon SES or other sending providers, once the sending interface (D39) is settled with Brevo.
 
 ## Sending
 
-- Sending through a provider API, Brevo first (D39, design under review in
-  [briefs/R8-review-sending.md](agent-team/briefs/R8-review-sending.md)): `send-campaign` skill and
-  `scripts/send.ts`, campaign records, suppression pull-back.
+- First live Brevo send: verify the items in `providers/brevo/README.md` ("not yet checked against a live
+  account") on a test campaign, then record the results there.
+- Quiet-hours scheduling through the provider (today `send` refuses during quiet hours).
+- Amazon SES or another `Sender` once Brevo has run live.
 
 ## Data quality
 
