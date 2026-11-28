@@ -87,7 +87,11 @@ the original CSV in `meta.md` to check that the other files are not staged.
 
 ## Workspace and sharing
 
-Keep real data in the workspace, outside Git and automatic cloud-sync folders. Encrypt
-backups. **Only masked copies in `output/masked/` may leave the machine.** Original
-sources, staging, the database, backups, overrides, reports and provider dry-run exports
-stay local. Generating a provider export does not authorize transferring it.
+Keep real data in the workspace, outside Git and automatic cloud-sync folders. Backups are
+not encrypted by default (maintainer decision 2026-11-28); the Git guards and gitleaks keep
+them out of commits. **Only masked copies in `output/masked/` may leave the machine**, with
+one approved exception: a confirmed `send run` or `send test` uploads each recipient's
+address (and the name when the content uses `{{name}}`) to the sending provider
+([sending.md](design/sending.md)). Original sources, staging, the database, backups,
+overrides, reports and provider dry-run exports stay local. Generating a provider export
+does not authorize transferring it.

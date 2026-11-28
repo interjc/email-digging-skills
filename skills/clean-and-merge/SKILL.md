@@ -50,5 +50,5 @@ Exit codes: `0` when status is `ok` or `dry-run`; `1` on invalid `meta.md`, stag
 ## Never do
 
 - Never read raw files in `workspace/resources/`, Parquet files in `output/staging/`, or unmasked SQLite rows into context, and never print full email addresses.
-- Never rewrite an original email value or apply typo suggestions without a human entry in `overrides/typo-decisions.yaml`.
+- Never rewrite an original email value or apply typo suggestions without an entry in `overrides/typo-decisions.yaml`: written by a human, or appended by `check-domains --auto-accept` for the curated popular providers (D35).
 - Never edit `workspace/resources/` or `workspace/output/` manually, write to external providers without confirmation, or delete database content (addresses absent from all sources are only marked `orphaned_at`).
