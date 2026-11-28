@@ -54,6 +54,12 @@ interface OverrideIndex {
   typo: Map<string, Overrides['typo'][number]>;
 }
 
+/** exclude.yaml as a predicate on a normalized address (D22). Also used by the merge for retained rows (R10 #4). */
+export function makeExcludeMatcher(o: Pick<Overrides, 'exclude'>): (email: string) => boolean {
+  const { excludeEmails, excludePatterns } = indexOverrides({ exclude: o.exclude, typo: [] } as unknown as Overrides);
+  return (email) => excludeEmails.has(email) || excludePatterns.some((re) => re.test(email));
+}
+
 function indexOverrides(o: Overrides): OverrideIndex {
   const excludeEmails = new Set<string>();
   const excludePatterns: RegExp[] = [];
@@ -201,6 +207,14 @@ async function stageSourceInner(meta: SourceMeta, opts: StageOptions): Promise<S
   // D26: build in a unique temp directory next to the final one and rename it into place, so a
   // reader (or a second stage of the same source) never sees a half-written directory. Source names
   // cannot start with `_`, so the temp name never collides with a source.
+  // R10 #12: never publish into, or delete through, a redirected staging directory.
+  for (const p of [stagingRoot, finalDir]) {
+    let st: fs.Stats | null = null;
+    try { st = fs.lstatSync(p); } catch { st = null; }
+    if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+      throw new Error(`staging path ${p === stagingRoot ? 'output/staging' : `output/staging/${meta.source}`} is a symlink or not a directory; nothing was staged`);
+    }
+  }
   const dir = path.join(stagingRoot, `_tmp-${meta.source}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
   const decodedDir = path.join(dir, '_decoded');
   let rowsTmp: NdjsonWriter | null = null;

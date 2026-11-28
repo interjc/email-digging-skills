@@ -21,6 +21,23 @@ const NORMALIZED: Record<StandardField, string[]> = Object.fromEntries(
   STANDARD_FIELDS.map((f) => [f, SYNONYMS[f].map(normalizeHeader)]),
 ) as Record<StandardField, string[]>;
 
+/**
+ * Headers that name the opposite of consent (an opt-out, a stop or a block). A guessed consent mapping on such a
+ * header would read `true` as a grant (R10 #1), so auto-detection never maps one to consent: only meta.md
+ * `columns.consent` can, together with `consent_values`. Compared after `normalizeHeader`.
+ */
+export const NEGATED_CONSENT_HINTS: readonly string[] = [
+  'unsub', 'optout', 'donot', 'dont', 'nomail', 'nocontact', 'nomarketing', 'block', 'suppress', 'bounce', 'stop',
+  'cancel', 'withdraw', 'revoke', 'deny', 'denied', 'reject', 'decline',
+  '停止', '解除', '拒否', '不要', '不可', '不希望', '希望しない', '受け取らない', '配信しない', '取消', '取消し', '退会',
+  '退订', '取消订阅', '拒绝', '不接收', '屏蔽',
+].map(normalizeHeader);
+
+export function isNegatedConsentHeader(header: string): boolean {
+  const n = normalizeHeader(header);
+  return NEGATED_CONSENT_HINTS.some((h) => n.includes(h));
+}
+
 export const EXACT_CONFIDENCE = 0.9;
 export const CONTAINS_CONFIDENCE = 0.7;
 export const REVIEW_THRESHOLD = 0.8;
@@ -32,7 +49,9 @@ function synonymCandidates(headers: string[]): Candidate[] {
   headers.forEach((h, col) => {
     const n = normalizeHeader(h);
     if (n === '') return;
+    const negated = isNegatedConsentHeader(h);
     for (const field of STANDARD_FIELDS) {
+      if (field === 'consent' && negated) continue;
       for (const syn of NORMALIZED[field]) {
         if (n === syn) out.push({ field, col, confidence: EXACT_CONFIDENCE, synLen: syn.length });
         else if (n.includes(syn)) out.push({ field, col, confidence: CONTAINS_CONFIDENCE, synLen: syn.length });

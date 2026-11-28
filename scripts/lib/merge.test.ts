@@ -637,3 +637,72 @@ test('D38: a twin export of the same records (one with a column fewer) is read w
   assert.equal(twin.raw.Respondent, 'R1');
   assert.equal('_merged_rows' in twin.raw, false);
 });
+
+// ---------------------------------------------------------------------------
+// R10 pre-live audit: blocks that must survive refreshes, corrections and removed sources
+// ---------------------------------------------------------------------------
+
+const noOverrides = (): Overrides => ({ exclude: [], typo: [], suppressions: [], consents: [] } as unknown as Overrides);
+
+test('R10 #3: a denial survives a refresh that drops the contact or blanks the value; a newer grant lifts it', async () => {
+  const w = twoSourceWorkspace(['mika@example.org,Mika,ja,yes'], ['mika@example.org,Mika,ja,no', 'other@example.org,Other,en,']);
+  await run(w, { overrides: noOverrides() });
+  assert.equal(inView(w.db, 'v_not_blocked', 'mika@example.org'), false);
+  const lo = path.join(w.layout.resources, 'src-lo', 'list_2024-06-01.csv');
+
+  fs.writeFileSync(lo, 'Email,Name,Locale,Newsletter\nother@example.org,Other,en,\n');
+  const dropped = await run(w, { overrides: noOverrides() });
+  assert.equal(consentOf(w.db, 'mika@example.org', 'src-lo')?.status, 'denied');
+  assert.equal(inView(w.db, 'v_not_blocked', 'mika@example.org'), false);
+  assert.equal(inView(w.db, 'v_sendable_strict', 'mika@example.org'), false);
+  assert.ok(dropped.warnings.some((m) => m.includes('earlier denial(s) kept')));
+
+  fs.writeFileSync(lo, 'Email,Name,Locale,Newsletter\nmika@example.org,Mika,ja,\nother@example.org,Other,en,\n');
+  await run(w, { overrides: noOverrides() });
+  assert.equal(consentOf(w.db, 'mika@example.org', 'src-lo')?.status, 'denied');
+  assert.equal(inView(w.db, 'v_not_blocked', 'mika@example.org'), false);
+
+  fs.writeFileSync(lo, 'Email,Name,Locale,Newsletter\nmika@example.org,Mika,ja,yes\nother@example.org,Other,en,\n');
+  await run(w, { overrides: noOverrides() });
+  assert.equal(consentOf(w.db, 'mika@example.org', 'src-lo')?.status, 'granted');
+  assert.equal(inView(w.db, 'v_not_blocked', 'mika@example.org'), true);
+  w.db.close();
+});
+
+test('R10 #2: suppressions and denials of the original address carry over to an accepted typo correction', async () => {
+  const w = twoSourceWorkspace(['kenji@example.con,Kenji,ja,yes', 'other@example.org,Other,en,'], ['other@example.org,Other,en,']);
+  const before = await run(w, { overrides: noOverrides() });
+  assert.equal(get(w.db, 'SELECT email_status FROM contacts WHERE email = ?', 'kenji@example.con')?.email_status, 'typo_suspect');
+  assert.ok(before.stats.contacts_total >= 2);
+  // A provider suppression recorded under the original address (e.g. an earlier unsubscribe).
+  w.db.prepare("INSERT INTO suppressions (email, reason, source, note, created_at) VALUES ('kenji@example.con', 'unsubscribed', 'brevo', NULL, '2026-11-01T00:00:00.000Z')").run();
+  const accept: Overrides = { ...noOverrides(), typo: [{ email: 'kenji@example.con', action: 'accept' }] } as Overrides;
+  await run(w, { overrides: accept });
+  assert.equal(get(w.db, 'SELECT email_status FROM contacts WHERE email = ?', 'kenji@example.com')?.email_status, 'valid');
+  assert.equal(get(w.db, "SELECT source FROM suppressions WHERE email = 'kenji@example.com'")?.source, 'typo_correction');
+  assert.equal(inView(w.db, 'v_not_blocked', 'kenji@example.com'), false);
+
+  // A suppressions.yaml entry written for the original address also blocks the corrected one.
+  const w2 = twoSourceWorkspace(['yui@example.con,Yui,ja,yes'], ['other@example.org,Other,en,']);
+  const both: Overrides = { ...noOverrides(), typo: [{ email: 'yui@example.con', action: 'accept' }], suppressions: [{ email: 'yui@example.con', reason: 'manual' }] } as Overrides;
+  await run(w2, { overrides: both });
+  assert.equal(inView(w2.db, 'v_not_blocked', 'yui@example.com'), false);
+  w.db.close();
+  w2.db.close();
+});
+
+test('R10 #4: exclude.yaml also removes memberships kept from a source no longer staged', async () => {
+  const w = twoSourceWorkspace(['hi@example.org,Hi,ja,yes'], ['gone@example.org,Gone,ja,yes', 'hi@example.org,Hi,ja,']);
+  await run(w, { overrides: noOverrides() });
+  assert.equal(inView(w.db, 'v_not_blocked', 'gone@example.org'), true);
+  fs.rmSync(path.join(w.layout.resources, 'src-lo'), { recursive: true });
+  const ex: Overrides = { ...noOverrides(), exclude: [{ pattern: 'gone@*' }] } as Overrides;
+  const { stats } = await run(w, { overrides: ex });
+  assert.equal(inView(w.db, 'v_not_blocked', 'gone@example.org'), false);
+  assert.equal(inView(w.db, 'v_sendable_strict', 'gone@example.org'), false);
+  assert.notEqual(get(w.db, 'SELECT orphaned_at FROM contacts WHERE email = ?', 'gone@example.org')?.orphaned_at, null);
+  assert.equal(stats.overrides_applied.exclude, 1);
+  // The other contact of that source keeps its higher-priority membership.
+  assert.equal(inView(w.db, 'v_not_blocked', 'hi@example.org'), true);
+  w.db.close();
+});

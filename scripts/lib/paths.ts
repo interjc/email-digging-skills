@@ -496,6 +496,36 @@ export function assertPathSafe(target: string, opts: AssertPathSafeOpts = {}): v
   }
 }
 
+/**
+ * R10 #12: refuse when any directory from the workspace down to `target` is a symlink, or `target` resolves
+ * outside the workspace. Callers check the generated-output directories (staging, reports, backups) before they
+ * write, rename or prune there, so a redirected `output/staging` can never replace or delete a source directory.
+ * Missing components are fine (they are created later as plain directories).
+ */
+export function assertPlainWorkspaceDir(workspace: string, target: string, what: string): void {
+  const ws = path.resolve(workspace);
+  const rel = path.relative(ws, path.resolve(target));
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new PreconditionError(`${what} is outside the workspace.`, 'use the standard workspace layout (pnpm init-workspace).');
+  }
+  let cur = ws;
+  for (const part of rel === '' ? [] : rel.split(path.sep)) {
+    cur = path.join(cur, part);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(cur);
+    } catch {
+      return;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new PreconditionError(
+        `${what} (${path.relative(ws, cur)}) is a symlink or not a directory; nothing was written.`,
+        'replace it with a plain directory inside the workspace (pnpm init-workspace recreates the layout).',
+      );
+    }
+  }
+}
+
 export interface WorkspaceInfo {
   workspace: string;
   layout: WorkspaceLayout;

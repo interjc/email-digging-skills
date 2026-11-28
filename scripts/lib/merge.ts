@@ -18,6 +18,7 @@ import { normalizeEmailCell } from './email/normalize.ts';
 import { maskEmail } from './mask.ts';
 import { countsAsOptIn, fileRanks, resolvePriority } from './priority.ts';
 import { evaluateDerivedTags, evaluateSourceTags } from './tags.ts';
+import { makeExcludeMatcher } from './stage.ts';
 
 // ---------------------------------------------------------------------------
 // Staged data (rows.parquet / rejected.parquet written by stage.ts)
@@ -428,6 +429,18 @@ function mergeInTransaction(staged: StagedSource[], opts: MergeOptions): MergeSt
   }
   for (const perSource of byEmail.values()) for (const [source, rows] of perSource) byRecency(bySource.get(source) as StagedSource, rows);
 
+  // R10 #2: addresses changed by an accepted typo correction (original -> corrected). Blocks recorded under the
+  // original (suppressions, denials, override entries) also apply to the corrected address.
+  const corrected = new Map<string, string>();
+  for (const s of staged) {
+    for (const r of s.rows) {
+      if (!r.flags.includes('typo_accepted')) continue;
+      const cands = normalizeEmailCell(r.raw_email);
+      const original = (cands[r.split_index] ?? cands[0])?.email;
+      if (original && original !== r.email) corrected.set(original, r.email);
+    }
+  }
+
   // 3. contacts -----------------------------------------------------------------------------------
   const existing = new Map(
     (db.prepare('SELECT id, email, email_domain, name, locale, email_status, suggested_email, flags, first_seen_at, orphaned_at FROM contacts').all() as unknown as ContactRow[])
@@ -525,6 +538,21 @@ function mergeInTransaction(staged: StagedSource[], opts: MergeOptions): MergeSt
     }
   }
 
+  // 4b. R10 #4: exclude.yaml also applies to memberships kept from sources that were not staged in this run
+  // (their directory or meta.md is gone, D23). Staged rows were already filtered in stage.ts.
+  const isExcluded = makeExcludeMatcher(opts.overrides);
+  let excludedRetained = 0;
+  {
+    const retained = db.prepare(`SELECT cs.contact_id AS id, cs.source AS source, c.email AS email FROM contact_sources cs
+      JOIN contacts c ON c.id = cs.contact_id`).all() as Array<{ id: number; source: string; email: string }>;
+    const delOne = db.prepare('DELETE FROM contact_sources WHERE contact_id = ? AND source = ?');
+    for (const r of retained) {
+      if (processed.has(r.source) || !isExcluded(r.email)) continue;
+      delOne.run(r.id, r.source);
+      excludedRetained++;
+    }
+  }
+
   // 5. consents -----------------------------------------------------------------------------------
   const oldConsents = new Map(
     (db.prepare('SELECT contact_id, source, status, evidence, recorded_at FROM consents').all() as unknown as ConsentRow[])
@@ -574,7 +602,7 @@ function mergeInTransaction(staged: StagedSource[], opts: MergeOptions): MergeSt
       warn(`consents.yaml: source "${o.source}" is not merged (no directory with meta.md); override for ${maskEmail(o.email)} ignored`);
       continue;
     }
-    const row = findContact.get(o.email) as { id: number } | undefined;
+    const row = (findContact.get(o.email) ?? (corrected.has(o.email) ? findContact.get(corrected.get(o.email) as string) : undefined)) as { id: number } | undefined;
     const id = row ? Number(row.id) : null;
     if (id === null || hasCs.get(id, o.source) === undefined) {
       warn(`consents.yaml: no contact ${maskEmail(o.email)} in source "${o.source}"; override ignored`);
@@ -586,6 +614,35 @@ function mergeInTransaction(staged: StagedSource[], opts: MergeOptions): MergeSt
     upsertConsent.run(id, o.source, o.status, evidence, recordedAt);
     consentsApplied++;
   }
+
+  // 5b. R10 #3: a denial is kept until the same source gives explicit newer evidence (granted or denied, from a
+  // row or an override). A refreshed export that drops the contact, or now leaves the value blank, does not
+  // lift it. A denial recorded under an address later corrected by an accepted typo decision also applies to the
+  // corrected contact.
+  const idToEmail = new Map<number, string>();
+  for (const r of db.prepare('SELECT id, email FROM contacts').all() as Array<{ id: number; email: string }>) idToEmail.set(Number(r.id), r.email);
+  const currentConsent = db.prepare('SELECT status FROM consents WHERE contact_id = ? AND source = ?');
+  const restoreConsent = db.prepare(`
+    INSERT INTO consents (contact_id, source, status, evidence, recorded_at) VALUES (?, ?, 'denied', ?, ?)
+    ON CONFLICT (contact_id, source) DO UPDATE SET status = 'denied', evidence = excluded.evidence, recorded_at = excluded.recorded_at`);
+  let denialsRetained = 0;
+  for (const prev of oldConsents.values()) {
+    if (prev.status !== 'denied' || !processed.has(prev.source)) continue;
+    const prevId = Number(prev.contact_id);
+    const targets = [prevId];
+    const orig = idToEmail.get(prevId);
+    const fixedTo = orig === undefined ? undefined : corrected.get(orig);
+    const fixedId = fixedTo === undefined ? undefined : contactId.get(fixedTo);
+    if (fixedId !== undefined) targets.push(fixedId);
+    for (const id of targets) {
+      const cur = currentConsent.get(id, prev.source) as { status: ConsentStatus } | undefined;
+      if (cur && cur.status !== 'unknown') continue;
+      const evidence = id === prevId ? prev.evidence : JSON.stringify({ retained_from: 'typo_corrected_address', evidence: prev.evidence ? JSON.parse(prev.evidence) : null });
+      restoreConsent.run(id, prev.source, evidence, prev.recorded_at ?? now);
+      denialsRetained++;
+    }
+  }
+  if (denialsRetained > 0) warn(`${denialsRetained} earlier denial(s) kept: the refreshed sources no longer say granted or denied for them (R10)`);
 
   // 6. orphans and first_seen_at ------------------------------------------------------------------
   const orphaned = db.prepare(`
@@ -685,7 +742,16 @@ function mergeInTransaction(staged: StagedSource[], opts: MergeOptions): MergeSt
   );
   const insSup = db.prepare("INSERT OR IGNORE INTO suppressions (email, reason, source, note, created_at) VALUES (?, ?, 'override', ?, ?)");
   let suppressionsInserted = 0;
-  for (const s of suppressions) suppressionsInserted += Number(insSup.run(s.email, s.reason, s.note ?? null, now).changes);
+  for (const s of suppressions) {
+    suppressionsInserted += Number(insSup.run(s.email, s.reason, s.note ?? null, now).changes);
+    const fixedTo = corrected.get(s.email);
+    if (fixedTo !== undefined) suppressionsInserted += Number(insSup.run(fixedTo, s.reason, s.note ?? null, now).changes);
+  }
+  // R10 #2: any suppression of an original address (override, provider or earlier carry) also blocks the address
+  // an accepted typo correction turned it into. Suppressions are never deleted, so this stays after the decision.
+  const carrySup = db.prepare(`INSERT OR IGNORE INTO suppressions (email, reason, source, note, created_at)
+    SELECT ?, reason, 'typo_correction', 'carried from the address before an accepted typo correction', ? FROM suppressions WHERE email = ?`);
+  for (const [orig, fixedTo] of corrected) suppressionsInserted += Number(carrySup.run(fixedTo, now, orig).changes);
 
   // Typo decisions are applied during staging. Count the original addresses they actually changed:
   // accepted = staged rows carrying typo_accepted (the original is the normalized raw value),
@@ -730,7 +796,7 @@ function mergeInTransaction(staged: StagedSource[], opts: MergeOptions): MergeSt
     contacts_orphaned: Number(orphaned.changes),
     cross_source_dups: one('SELECT COUNT(*) AS n FROM (SELECT contact_id FROM contact_sources GROUP BY contact_id HAVING COUNT(DISTINCT source) >= 2)'),
     overlap,
-    overrides_applied: { typo: typoApplied, suppressions: suppressionsInserted, consents: consentsApplied, exclude: excluded },
+    overrides_applied: { typo: typoApplied, suppressions: suppressionsInserted, consents: consentsApplied, exclude: excluded + excludedRetained },
     tags: (db.prepare(`SELECT ct.tag, COUNT(DISTINCT ct.contact_id) AS contacts FROM contact_tags ct JOIN contacts c ON c.id = ct.contact_id
       WHERE c.orphaned_at IS NULL GROUP BY ct.tag`).all() as Array<{ tag: string; contacts: number }>)
       .map((r) => ({ tag: r.tag, contacts: Number(r.contacts) })).sort((a, b) => cmp(a.tag, b.tag)),

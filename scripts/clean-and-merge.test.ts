@@ -284,3 +284,15 @@ test('D38 clean-and-merge: coverage summary line, warning on missing subdirector
   assert.ok(!r2.report.warnings.some((w) => /only in files that are not read/.test(w)));
   assert.match(renderSummary(r2), /Coverage \(unread files\): 4 scanned, 1 unscanned, 6 addresses found, 1 missing \(1 acknowledged\)/);
 });
+
+test('R10 #12: a symlinked output/staging is refused before anything is written; the source directory survives', async () => {
+  const { ws, layout, root } = setup();
+  const before = fs.readdirSync(layout.resources).sort();
+  const target = path.join(layout.resources, before[0] as string);
+  const files = fs.readdirSync(target).sort();
+  fs.rmSync(layout.staging, { recursive: true, force: true });
+  fs.symlinkSync(layout.resources, layout.staging);
+  await assert.rejects(cleanAndMerge({ workspace: ws, repoRoot: root, dryRun: true }), /staging directory .* symlink/);
+  assert.deepEqual(fs.readdirSync(layout.resources).sort(), before);
+  assert.deepEqual(fs.readdirSync(target).sort(), files);
+});

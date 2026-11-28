@@ -14,7 +14,7 @@ import type { MergeStats, SourceMeta, SourceStageResult } from './lib/types.ts';
 import { EXIT } from './lib/types.ts';
 import { parseCliArgs, printWarnings, runCli } from './lib/cli.ts';
 import { PreconditionError } from './lib/errors.ts';
-import { repoRoot, requireWorkspace } from './lib/paths.ts';
+import { assertPlainWorkspaceDir, repoRoot, requireWorkspace } from './lib/paths.ts';
 import type { WorkspaceInfo } from './lib/paths.ts';
 import { loadConfig } from './lib/config.ts';
 import { loadOverrides } from './lib/overrides.ts';
@@ -77,6 +77,12 @@ async function runLocked(info: WorkspaceInfo, root: string, opts: CleanAndMergeO
   const { layout } = info;
   const warnings: string[] = [];
   const onWarning = (m: string) => warnings.push(sanitizeText(m));
+  // R10 #5: the run's start time is taken before any input is read, so an override edited while this run
+  // stages is newer than the run and `send` refuses until the next merge.
+  const now = opts.now ?? new Date();
+  for (const [dir, what] of [[layout.staging, 'The staging directory'], [layout.backups, 'The backups directory']] as const) {
+    assertPlainWorkspaceDir(info.workspace, dir, what);
+  }
   const config = loadConfig({ workspace: info.workspace, repoRoot: root, onWarning });
   const overrides = loadOverrides(layout.overrides);
 
@@ -130,7 +136,6 @@ async function runLocked(info: WorkspaceInfo, root: string, opts: CleanAndMergeO
     }
   }
 
-  const now = opts.now ?? new Date();
   const stamp = backupStamp(now);
   const common = { sourcesWithoutMeta: withoutMeta, warnings, metas };
   const report = (runId: string, generatedAt: string, status: RunStatus, merge: MergeStats | null, extra: { errors?: string[]; priorityOrder?: string[]; mergedAt?: string | null } = {}) =>

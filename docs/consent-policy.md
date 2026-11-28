@@ -56,10 +56,24 @@ the user's decision and lives only in their `config.yaml`, never in the reposito
 
 ## Conflicts and suppressions
 
-For the same address within one source, use the row from the newest file. When rows in
-that file conflict, `denied` wins. Keep each source's resolved status separately. A
-`denied` in any source blocks the whole address, even if another source granted consent
-or counts as opt-in.
+For the same address within one source, use the row from the newest file that has a
+recognized value (blank or unrecognized values are skipped). When rows in that file
+conflict, `denied` wins. Keep each source's resolved status separately. A `denied` in any
+source blocks the whole address, even if another source granted consent or counts as opt-in.
+
+A denial stays until the same source gives explicit newer evidence: a recognized `granted`
+in a later export, or a `granted` entry in `consents.yaml`. A refreshed export that drops
+the contact or leaves the value blank does not lift it, and neither does deleting a
+`denied` override (write a `granted` override instead).
+
+Column detection never guesses an opt-out column as consent: a header such as
+`Unsubscribed`, `opt_out` or `配信停止` is left unmapped unless `meta.md` names it under
+`columns.consent` together with its `consent_values`.
+
+An accepted typo correction carries every block of the original address to the corrected
+one: suppressions (copied with source `typo_correction`), denials, and override entries
+written for the original. `exclude.yaml` applies to every membership, including those kept
+from a source whose directory is gone.
 
 Suppressions always win. A single suppression for the normalized email blocks both lists,
 irrespective of its reason or source, or of any grant or opt-in basis. Suppressions are

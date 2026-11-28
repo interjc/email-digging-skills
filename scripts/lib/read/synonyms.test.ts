@@ -99,3 +99,15 @@ test('headerSynonymScore counts recognizable header cells', () => {
   assert.equal(headerSynonymScore(['メール', '氏名']), 1.8);
   assert.equal(headerSynonymScore(['xyz', 'abc']), 0);
 });
+
+test('R10 #1: an opt-out header is never guessed as consent', () => {
+  for (const h of ['Unsubscribed', 'unsubscribe', 'opt_out', 'Newsletter stop', '配信停止', 'メルマガ解除', '退订', 'Do not mail', 'marketing_blocked']) {
+    const m = Object.fromEntries(detectColumns({ headers: ['email', h], samples: [[], []] }).map((x) => [x.field, x]));
+    assert.equal(m.consent?.column, null, h);
+  }
+  // A positive header still maps, and meta.md can still name a negated one explicitly.
+  const pos = Object.fromEntries(detectColumns({ headers: ['email', 'Subscribed'], samples: [[], []] }).map((x) => [x.field, x]));
+  assert.equal(pos.consent?.column, 'Subscribed');
+  const meta = Object.fromEntries(detectColumns({ headers: ['email', 'Unsubscribed'], samples: [[], []], metaColumns: { consent: 'Unsubscribed' } }).map((x) => [x.field, x]));
+  assert.equal(meta.consent?.column, 'Unsubscribed');
+});
