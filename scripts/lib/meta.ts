@@ -16,7 +16,8 @@ export const SOURCE_NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const KINDS: SourceKind[] = ['product', 'event', 'other'];
 const BASES: ConsentBasis[] = ['opt_in', 'transactional', 'unknown'];
 const ENCODINGS: DeclaredEncoding[] = ['auto', 'utf-8', 'utf-8-sig', 'cp932', 'gb18030', 'utf-16le', 'utf-16be'];
-const TOP_KEYS = ['source', 'kind', 'label', 'files', 'columns', 'consent_values', 'consent_basis', 'exported_at', 'tags'];
+const TOP_KEYS = ['source', 'kind', 'label', 'files', 'columns', 'consent_values', 'consent_basis', 'exported_at', 'tags', 'coverage_ack'];
+const COVERAGE_ACK_KEYS = ['missing', 'note'];
 const FILE_KEYS = ['name', 'encoding', 'sheet', 'header_row', 'table', 'query', 'delimiter'];
 const NON_DATA = new Set(['meta.md', 'meta.draft.md', 'notes.txt']);
 
@@ -257,6 +258,35 @@ export function loadMeta(dir: string, onWarning?: (message: string) => void): So
   // tags (D37)
   const tags = parseSourceTagRules(doc.tags, errors, warnings);
 
+  // coverage_ack (D38)
+  let coverage_ack: SourceMeta['coverage_ack'];
+  if (doc.coverage_ack !== undefined && doc.coverage_ack !== null) {
+    if (!isObj(doc.coverage_ack)) {
+      errors.push('coverage_ack: expected { missing: <number>, note: <text> }');
+    } else {
+      for (const k of Object.keys(doc.coverage_ack)) {
+        if (!COVERAGE_ACK_KEYS.includes(k)) warnings.push(`meta.md: unknown key "coverage_ack.${k}" ignored`);
+      }
+      const rawMissing = doc.coverage_ack.missing;
+      let missingOk = false;
+      if (typeof rawMissing === 'number' && Number.isInteger(rawMissing) && rawMissing >= 0) {
+        missingOk = true;
+      } else {
+        errors.push(`coverage_ack.missing: must be a whole number >= 0, got "${String(rawMissing)}"`);
+      }
+      const rawNote = doc.coverage_ack.note;
+      let noteOk = false;
+      if (typeof rawNote === 'string' && rawNote.trim() !== '') {
+        noteOk = true;
+      } else {
+        errors.push('coverage_ack.note: required (non-empty text explaining why those addresses are not read)');
+      }
+      if (missingOk && noteOk) {
+        coverage_ack = { missing: rawMissing as number, note: (rawNote as string).trim() };
+      }
+    }
+  }
+
   if (errors.length > 0) throw new MetaError(abs, errors);
 
   if (onWarning) {
@@ -270,6 +300,7 @@ export function loadMeta(dir: string, onWarning?: (message: string) => void): So
   const meta: SourceMeta = { source, kind, label, files, columns, consent_basis, exported_at, dir: abs };
   if (consent_values) meta.consent_values = consent_values;
   if (tags.length > 0) meta.tags = tags;
+  if (coverage_ack) meta.coverage_ack = coverage_ack;
   return meta;
 }
 
@@ -287,8 +318,10 @@ export interface DraftFile {
   name: string;
   probe: FileProbe | null;
   error?: string;
-  /** Set for a suspected duplicate: the file it duplicates. The entry is written commented out. */
+  /** Set for a duplicate or column-subset twin: the file it duplicates (listed anyway, D38). */
   duplicateOf?: string;
+  /** 'exact' = same headers and rows; 'subset' = fewer columns, same rows projected onto shared columns. */
+  duplicateKind?: 'exact' | 'subset';
   /** Per-file settings of an existing meta.md; kept as they are (R1-5). */
   settings?: MetaFile;
 }
@@ -333,11 +366,14 @@ export function renderMetaDraft(input: DraftInput): string {
     lines.push(`  header_row: ${st?.header_row ?? 1}`);
     if (f.error) lines.push(`  # could not be probed: ${f.error.replace(/\s+/g, ' ')}`);
     if (f.duplicateOf !== undefined) {
-      out.push(`# suspected duplicate of ${f.duplicateOf} (same headers and rows); uncomment to include`);
-      for (const l of lines) out.push(`# ${l}`);
-    } else {
-      out.push(...lines);
+      const target = f.duplicateOf.replace(/[\r\n]+/g, ' ');
+      if (f.duplicateKind === 'subset') {
+        out.push(`# same rows as ${target} with fewer columns; listed first so ${target} stays the representative`);
+      } else {
+        out.push(`# same headers and rows as ${target}; read anyway, merged by address (D38)`);
+      }
     }
+    out.push(...lines);
   }
   out.push('columns:                 # original column name for each standard field; blank = auto-detect');
   for (const m of input.mappings) {
@@ -357,6 +393,9 @@ export function renderMetaDraft(input: DraftInput): string {
     : 'consent_basis: unknown   # how consent was collected: opt_in / transactional / unknown; confirm');
   if (ex?.exported_at) out.push(`exported_at: ${ex.exported_at}   # kept from the existing meta.md`);
   else out.push(`exported_at: ${input.exportedAt ?? ''}${input.exportedAt ? '   # guessed from a file name; confirm' : ''}`.trimEnd());
+  if (ex?.coverage_ack) {
+    out.push('coverage_ack:', `  missing: ${ex.coverage_ack.missing}`, `  note: ${y(ex.coverage_ack.note)}`);
+  }
   out.push('---', '', '## Notes', '- How the data was collected and which period it covers', '- Known problems (test accounts, unclear columns)', '');
   return out.join('\n');
 }

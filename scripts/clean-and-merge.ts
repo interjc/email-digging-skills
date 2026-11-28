@@ -119,8 +119,12 @@ async function runLocked(info: WorkspaceInfo, root: string, opts: CleanAndMergeO
   const errors: string[] = [];
   for (const meta of metas) {
     try {
-      // Reader findings (e.g. xlsx columns beyond ZZ) go into the run warnings, the report and --json.
-      results.push(await stageSource(meta, { stagingDir: layout.staging, overrides, onWarning: (m) => onWarning(`${meta.source}/${m}`) }));
+      // Reader findings (e.g. xlsx columns beyond ZZ) and coverage warnings go into the run warnings, the report and --json.
+      results.push(await stageSource(meta, {
+        stagingDir: layout.staging,
+        overrides,
+        onWarning: (m) => onWarning(m.startsWith('coverage:') ? `${meta.source}: ${m}` : `${meta.source}/${m}`),
+      }));
     } catch (err) {
       errors.push(`${meta.source}: ${errMessage(err)}`);
     }
@@ -240,6 +244,16 @@ export function renderSummary(r: CleanAndMergeResult): string {
   } else if (r.status === 'dry-run') {
     L.push(`Staged addresses: ${rep.staged_totals.unique_emails} unique, ${rep.staged_totals.cross_source_dups} in 2+ sources`);
   }
+  const covered = rep.stage.filter((s) => s.coverage !== undefined);
+  if (covered.length > 0) {
+    const scanned = covered.reduce((n, s) => n + (s.coverage?.files_scanned ?? 0), 0);
+    const unscanned = covered.reduce((n, s) => n + (s.coverage?.files_unscanned.reduce((m, u) => m + u.count, 0) ?? 0), 0);
+    const found = covered.reduce((n, s) => n + (s.coverage?.addresses_found ?? 0), 0);
+    const missing = covered.reduce((n, s) => n + (s.coverage?.addresses_missing ?? 0), 0);
+    const unack = covered.reduce((n, s) => n + (s.coverage && !s.coverage.acknowledged ? s.coverage.addresses_missing : 0), 0);
+    const ackNote = missing > 0 && unack < missing ? ` (${missing - unack} acknowledged)` : '';
+    L.push(`Coverage (unread files): ${scanned} scanned, ${unscanned} unscanned, ${found} addresses found, ${missing} missing${ackNote}`);
+  }
   const review = rep.samples.low_confidence_mappings.length + rep.samples.auto_encodings.length + rep.samples.typo.length;
   if (review > 0) {
     L.push(`To review: ${rep.samples.typo.length} typo suspect(s), ${rep.samples.low_confidence_mappings.length} low-confidence mapping(s), ${rep.samples.auto_encodings.length} detected encoding(s)`);
@@ -267,9 +281,14 @@ async function main(): Promise<number> {
     throw new Error(errMessage(err));
   }
   if (values.json === true) {
+    const coverageBySource = Object.fromEntries(
+      result.report.stage.filter((s) => s.coverage !== undefined).map((s) => [s.source, s.coverage]),
+    );
     const out = {
       status: result.status, run_id: result.run_id, report: result.paths, backup_path: result.backup_path,
-      merge: result.report.merge, warnings: result.report.warnings, errors: result.report.errors,
+      merge: result.report.merge,
+      ...(Object.keys(coverageBySource).length > 0 ? { coverage: coverageBySource } : {}),
+      warnings: result.report.warnings, errors: result.report.errors,
       sources_without_meta: result.report.sources_without_meta,
     };
     // D32: sanitize value by value, then serialize (sanitizing the JSON text could break its syntax).

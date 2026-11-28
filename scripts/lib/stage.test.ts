@@ -513,3 +513,51 @@ test('R2-3b (D29): stageSource passes xlsx "columns beyond ZZ" warnings to onWar
   await stageSource(makeMeta(dir, { files: [{ name: 'wide.xlsx', encoding: 'auto' }] }), { stagingDir: tmpDir(), overrides: NO_OVERRIDES, onWarning: (m) => warnings.push(m) });
   assert.deepEqual(warnings, ['wide.xlsx: columns beyond ZZ are not read']);
 });
+
+test('D38 stageSource: coverage recorded in stats.json, warns on missing, respects exclude and coverage_ack, never leaks names or addresses', async () => {
+  const dir = sourceDir('shop-cov');
+  writeFile(dir, 'a.csv', 'email\nalice@example.org\nqa@example.org\ntypo@example.con\n');
+  const pages = path.join(dir, 'pages');
+  const scaleName = `${'hero'}@${'2x'}.png`;
+  writeFile(pages, 'Person Name Page.md', [
+    'alice@example.org',
+    'qa@example.org',
+    'typo@example.con',
+    'only-in-page@example.org',
+    'excluded-only@example.org',
+    scaleName,
+  ].join('\n'));
+  writeFile(pages, 'photo.jpg', [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+  const overrides: Overrides = {
+    typo: [{ email: 'typo@example.con', action: 'accept', suggested: 'typo@example.com' }],
+    suppressions: [],
+    consents: [],
+    exclude: [{ email: 'qa@example.org' }, { email: 'excluded-only@example.org' }],
+  };
+
+  const warnings: string[] = [];
+  const staging = tmpDir();
+  const r = await stageSource(makeMeta(dir), { stagingDir: staging, overrides, onWarning: (m) => warnings.push(m) });
+  assert.deepEqual(r.coverage, {
+    files_scanned: 1,
+    files_unscanned: [{ ext: '.jpg', count: 1 }],
+    addresses_found: 5,
+    addresses_missing: 1,
+    acknowledged: false,
+  });
+  const stats = JSON.parse(fs.readFileSync(path.join(r.dir, 'stats.json'), 'utf8')) as SourceStageResult;
+  assert.deepEqual(stats.coverage, r.coverage);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /1 address appears only in files that are not read.*coverage_ack in meta\.md/);
+  assert.doesNotMatch(`${warnings.join('\n')} ${JSON.stringify(stats)}`, /Person Name Page|photo\.jpg|only-in-page@example\.org|excluded-only@example\.org/);
+
+  // Silenced when coverage_ack covers the missing count.
+  const ackWarnings: string[] = [];
+  const acked = await stageSource(
+    makeMeta(dir, { coverage_ack: { missing: 1, note: 'external contact in notes' } }),
+    { stagingDir: staging, overrides, onWarning: (m) => ackWarnings.push(m) },
+  );
+  assert.equal(acked.coverage?.acknowledged, true);
+  assert.deepEqual(ackWarnings, []);
+});

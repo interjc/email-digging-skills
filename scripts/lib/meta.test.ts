@@ -176,12 +176,12 @@ test('every fixture meta.md loads (and the form-eta duplicate and pages/ are not
   }
 });
 
-test('renderMetaDraft: confident mappings are values, guesses are comments; duplicates are commented out; output loads', () => {
+test('renderMetaDraft: confident mappings are values, guesses are comments; duplicates are listed (D38); output loads', () => {
   const draft = renderMetaDraft({
     source: 'shop-a',
     files: [
       { name: 'a.csv', probe: { file: 'a.csv', format: 'csv', encoding: 'cp932', encodingHow: 'detected', encodingCandidates: ['cp932', 'gb18030'], headers: [], rowCount: 1, mappings: [] } },
-      { name: 'a (1).csv', probe: null, duplicateOf: 'a.csv' },
+      { name: 'a (1).csv', probe: null, duplicateOf: 'a.csv', duplicateKind: 'exact' },
     ],
     exportedAt: '2025-03-01',
     mappings: [
@@ -191,19 +191,54 @@ test('renderMetaDraft: confident mappings are values, guesses are comments; dupl
     ],
   });
   assert.match(draft, /encoding: auto {2}# detected cp932 \(candidates: cp932, gb18030\)/);
-  assert.match(draft, /# suspected duplicate of a\.csv/);
-  assert.match(draft, /# - name: "a \(1\)\.csv"|# - name: a \(1\)\.csv/);
+  assert.match(draft, /# same headers and rows as a\.csv; read anyway, merged by address \(D38\)/);
+  assert.match(draft, /^- name: "?a \(1\)\.csv"?$/m);
   assert.match(draft, /^ {2}email: メールアドレス/m);
   assert.match(draft, /^ {2}name: {3}# guess: Full name here \(header_synonym, 0\.7\); confirm/m);
   assert.match(draft, /exported_at: 2025-03-01 {3}# guessed/);
   const dir = path.join(tmpDir(), 'shop-a');
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, 'a.csv'), 'x');
+  fs.writeFileSync(path.join(dir, 'a (1).csv'), 'x');
   fs.writeFileSync(path.join(dir, 'meta.md'), draft);
   const meta = loadMeta(dir);
-  assert.deepEqual(meta.files.map((f) => f.name), ['a.csv']);
+  assert.deepEqual(meta.files.map((f) => f.name), ['a.csv', 'a (1).csv']);
   assert.deepEqual(meta.columns, { email: 'メールアドレス' });
   assert.equal(meta.exported_at, '2025-03-01');
+});
+
+test('D38 loadMeta & renderMetaDraft: coverage_ack validation and subset comment', () => {
+  const warnings: string[] = [];
+  const dir = source('shop-a', `${MIN}\ncoverage_ack:\n  missing: 2\n  note: "third-party emails in notes"`);
+  const meta = loadMeta(dir, (w) => warnings.push(w));
+  assert.deepEqual(meta.coverage_ack, { missing: 2, note: 'third-party emails in notes' });
+  assert.deepEqual(warnings, []);
+
+  // missing: 0 is allowed
+  const zero = loadMeta(source('shop-a', `${MIN}\ncoverage_ack:\n  missing: 0\n  note: "none expected"`));
+  assert.deepEqual(zero.coverage_ack, { missing: 0, note: 'none expected' });
+
+  // unknown nested key warns
+  const nestedWarn: string[] = [];
+  loadMeta(source('shop-a', `${MIN}\ncoverage_ack:\n  missing: 1\n  note: ok\n  extra: 1`), (w) => nestedWarn.push(w));
+  assert.deepEqual(nestedWarn, ['meta.md: unknown key "coverage_ack.extra" ignored']);
+
+  // invalid forms
+  assert.match(errorsOf(source('shop-a', `${MIN}\ncoverage_ack: yes`)).join('\n'), /coverage_ack: expected/);
+  assert.match(errorsOf(source('shop-a', `${MIN}\ncoverage_ack:\n  missing: -1\n  note: ok`)).join('\n'), /coverage_ack\.missing: must be a whole number >= 0/);
+  assert.match(errorsOf(source('shop-a', `${MIN}\ncoverage_ack:\n  missing: 1.5\n  note: ok`)).join('\n'), /coverage_ack\.missing: must be a whole number >= 0/);
+  assert.match(errorsOf(source('shop-a', `${MIN}\ncoverage_ack:\n  missing: 1\n  note: ""`)).join('\n'), /coverage_ack\.note: required/);
+
+  // subset comment + keeping existing coverage_ack in draft
+  const draft = renderMetaDraft({
+    source: 'shop-a', exportedAt: null, mappings: [], existing: meta,
+    files: [
+      { name: 'brief.csv', probe: null, duplicateOf: 'all.csv', duplicateKind: 'subset' },
+      { name: 'all.csv', probe: null },
+    ],
+  });
+  assert.match(draft, /# same rows as all\.csv with fewer columns; listed first so all\.csv stays the representative/);
+  assert.match(draft, /coverage_ack:\n {2}missing: 2\n {2}note: third-party emails in notes/);
 });
 
 // ---------------------------------------------------------------------------

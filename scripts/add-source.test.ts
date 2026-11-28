@@ -82,26 +82,103 @@ test('addSource: probes files, writes meta.md that loads, masks samples, lists w
   assert.match(c, /exported_at: guessed 2025-04-15/);
 });
 
-test('addSource (R9): suspected duplicates are commented out in the draft and listed for confirmation', async () => {
+test('addSource (D38): suspected duplicates are listed by default with a comment and both load', async () => {
   const { ws, resources } = workspace();
   const dir = path.join(resources, 'form-eta');
   fs.cpSync(path.join(repo, 'fixtures', 'sources', 'form-eta'), dir, { recursive: true });
   fs.rmSync(path.join(dir, 'meta.md'));
 
   const { report } = await addSource('form-eta', { workspace: ws });
-  assert.deepEqual(report.files.map((f) => [f.file, f.duplicate_of]), [
-    ['responses_2025-07-01.csv', null],
-    ['responses_2025-07-01 (1).csv', 'responses_2025-07-01.csv'],
+  assert.deepEqual(report.files.map((f) => [f.file, f.duplicate_of, f.duplicate_kind]), [
+    ['responses_2025-07-01.csv', null, null],
+    ['responses_2025-07-01 (1).csv', 'responses_2025-07-01.csv', 'exact'],
   ]);
   assert.deepEqual(report.subdirs_ignored, ['pages']);
-  assert.match(report.confirm.join('\n'), /responses_2025-07-01 \(1\)\.csv: suspected duplicate of responses_2025-07-01\.csv/);
+  assert.deepEqual(report.coverage, {
+    files_scanned: 2,
+    files_unscanned: [],
+    addresses_found: 0,
+    addresses_missing: 0,
+    acknowledged: false,
+  });
 
   const text = fs.readFileSync(path.join(dir, 'meta.md'), 'utf8');
-  assert.match(text, /# suspected duplicate of responses_2025-07-01\.csv/);
+  assert.match(text, /# same headers and rows as responses_2025-07-01\.csv; read anyway, merged by address \(D38\)/);
   const meta = loadMeta(dir);
-  assert.deepEqual(meta.files.map((f) => f.name), ['responses_2025-07-01.csv']);
+  assert.deepEqual(meta.files.map((f) => f.name), ['responses_2025-07-01.csv', 'responses_2025-07-01 (1).csv']);
   assert.equal(meta.columns.created_at, 'Submission time');
   assert.equal(meta.columns.consent, 'Newsletter');
+});
+
+test('addSource (D38): column-subset twin is listed before the fuller file so the fuller file stays last', async () => {
+  const { ws, resources } = workspace();
+  const dir = path.join(resources, 'shop-subset');
+  // Alphabetically `all.csv` comes before `brief.csv`, but `all.csv` has more columns and must go last.
+  writeFile(dir, 'all.csv', 'Email,Name,Created,Newsletter\na@example.org,Alice,2025-01-01,yes\nb@example.org,Bob,2025-01-02,no\n');
+  writeFile(dir, 'brief.csv', 'Name,Email\nBob,b@example.org\nAlice,a@example.org\n');
+
+  const { report } = await addSource('shop-subset', { workspace: ws });
+  assert.deepEqual(report.files.map((f) => [f.file, f.duplicate_of, f.duplicate_kind]), [
+    ['brief.csv', 'all.csv', 'subset'],
+    ['all.csv', null, null],
+  ]);
+  const text = fs.readFileSync(path.join(dir, 'meta.md'), 'utf8');
+  assert.match(text, /# same rows as all\.csv with fewer columns; listed first so all\.csv stays the representative/);
+  const meta = loadMeta(dir);
+  assert.deepEqual(meta.files.map((f) => f.name), ['brief.csv', 'all.csv']);
+  // Column mappings come from the fuller file, so Created and Newsletter are still detected.
+  assert.equal(meta.columns.created_at, 'Created');
+  assert.equal(meta.columns.consent, 'Newsletter');
+});
+
+test('addSource (D38): coverage check reports counts only, ignores scale-suffix images and excluded addresses, respects coverage_ack', async () => {
+  const { ws, resources } = workspace();
+  const layout = workspaceLayout(ws);
+  const dir = path.join(resources, 'shop-cov');
+  writeFile(dir, 'members.csv', 'Email,Name\nalice@example.org,Alice\n');
+  const pages = path.join(dir, 'pages');
+  const scaleAsset = `${'logo'}@${'2x'}.png`;
+  writeFile(pages, 'Hanako Secret Page.md', [
+    'Known: alice@example.org',
+    'Missing: missing-one@example.org',
+    'Excluded: skip-me@example.org',
+    `Image: ${scaleAsset}`,
+  ].join('\n'));
+  writeFile(pages, 'portrait.png', [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  fs.writeFileSync(path.join(layout.overrides, 'exclude.yaml'), '- email: skip-me@example.org\n');
+
+  const { report } = await addSource('shop-cov', { workspace: ws });
+  assert.deepEqual(report.coverage, {
+    files_scanned: 1,
+    files_unscanned: [{ ext: '.png', count: 1 }],
+    addresses_found: 3,
+    addresses_missing: 1,
+    acknowledged: false,
+  });
+  assert.ok(report.warnings.some((w) => /1 address appears only in files that are not read.*coverage_ack in meta\.md/.test(w)));
+
+  // CLI text and JSON output never leak subdirectory file names or addresses.
+  for (const args of [[], ['--json']]) {
+    const out = spawnSync('node', ['scripts/add-source.ts', 'shop-cov', '--workspace', ws, ...args], { cwd: repo, encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    assert.doesNotMatch(out.stdout + out.stderr, /Hanako Secret Page|portrait\.png|alice@example\.org|missing-one@example\.org|skip-me@example\.org/);
+  }
+  const textOut = spawnSync('node', ['scripts/add-source.ts', 'shop-cov', '--workspace', ws], { cwd: repo, encoding: 'utf8' });
+  assert.match(textOut.stdout, /Coverage \(unread files\): 1 scanned, 1 unscanned \(\.png: 1\), 3 addresses found, 1 missing/);
+
+  // Adding coverage_ack to meta.md silences the warning while addresses_missing <= missing.
+  const metaPath = path.join(dir, 'meta.md');
+  fs.writeFileSync(metaPath, fs.readFileSync(metaPath, 'utf8').replace('\n---\n', '\ncoverage_ack:\n  missing: 1\n  note: "speaker contact in page"\n---\n'));
+  const acked = await addSource('shop-cov', { workspace: ws });
+  assert.equal(acked.report.coverage?.acknowledged, true);
+  assert.ok(!acked.report.warnings.some((w) => /only in files that are not read/.test(w)));
+
+  // A second missing address exceeds coverage_ack.missing and re-triggers the warning.
+  writeFile(pages, 'Second Secret Page.md', 'missing-two@example.org\n');
+  const exceeded = await addSource('shop-cov', { workspace: ws });
+  assert.equal(exceeded.report.coverage?.addresses_missing, 2);
+  assert.equal(exceeded.report.coverage?.acknowledged, false);
+  assert.ok(exceeded.report.warnings.some((w) => /2 addresses appear only in files that are not read/.test(w)));
 });
 
 test('addSource: files with the same headers but different rows are both listed', async () => {

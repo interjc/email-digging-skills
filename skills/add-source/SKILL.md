@@ -35,13 +35,15 @@ Exit codes: `0` ok; `1` invalid source name or CLI arguments; `2` workspace prec
 
 ## Reading the output
 
-- Per file: `format`, `encoding` (`meta`, `bom`, `detected`, or `n/a` for XLSX/SQLite, plus `candidates` when multiple encodings decoded), `rows`, `suspected duplicate of <file>` (identical header set and row multiset regardless of column or row order), sanitized `headers`, and mapped fields `[how, confidence]` with masked samples (`t***@e***e.jp`, `山***`).
-- `Warnings:` reports ignored subdirectories (`subdirectory ignored: <dir>/`) or unreadable files.
+- Per file: `format`, `encoding` (`meta`, `bom`, `detected`, or `n/a` for XLSX/SQLite, plus `candidates` when multiple encodings decoded), `rows`, duplicate or column-subset note (identical header set and row multiset, or fewer columns with the same rows on shared columns), sanitized `headers`, and mapped fields `[how, confidence]` with masked samples (`t***@e***e.jp`, `山***`).
+- `Coverage (unread files):` prints counts only (`scanned`, `unscanned` by extension, `addresses found`, `missing`) across unlisted files and subdirectories; subdirectory file names and addresses are never printed.
+- `Warnings:` reports ignored subdirectories (`subdirectory ignored: <dir>/`), unreadable files, coverage cap skips, or addresses found only in unread files.
 - `Please confirm:` lists every item requiring human confirmation before merging.
 
 ## Human decisions and where they live
 
-- **Suspected duplicates** (`meta.md`): duplicate candidates are commented out (`# suspected duplicate of <file>`). Confirm with the human whether to keep them commented out or include them.
+- **Suspected duplicates and column-subset twins** (`meta.md`): listed by default (D38) with an explanatory comment (`# same headers and rows as <file>; read anyway, merged by address (D38)` or `# same rows as <file> with fewer columns; listed first so <file> stays the representative`). Column-subset twins are ordered before the fuller file so the file with more columns stays last (the representative under D36).
+- **Unread files and subdirectories** (`meta.md`): subdirectories and unlisted files are checked for address coverage only (never parsed). When missing > 0, move or re-export that data as a listed file directly in the source directory, or acknowledge intentionally unread addresses with `coverage_ack: { missing: <n>, note: <text> }` in `meta.md`.
 - **Auto-detected encodings** (`meta.md`): non-UTF-8 detections (`cp932`, `gb18030`) and multi-candidate detections stay `encoding: auto` in the draft. Confirm with the human and set the explicit `encoding:` in `meta.md`.
 - **Columns and file options** (`meta.md`): confirm guesses below `0.8` confidence (written as comments), missing `email` mappings, `header_row` when title rows precede headers, `sheet` (XLSX), `table` or read-only `query` (multi-table SQLite), `delimiter`, and custom `consent_values`.
 - **Source provenance** (`meta.md`): confirm `kind` (`product`, `event`, `other`), `label`, `consent_basis` (`opt_in`, `transactional`, `unknown`), and `exported_at` (`YYYY-MM-DD`). When `meta.draft.md` was written, merge confirmed changes into `meta.md` only with human approval.

@@ -211,6 +211,22 @@ export function renderMarkdown(r: FullRunReport): string {
   }
   L.push('');
 
+  const covered = r.stage.filter((s) => s.coverage !== undefined);
+  if (covered.length > 0) {
+    L.push('## Coverage (unlisted files and subdirectories)', '');
+    pushAll(L, table(
+      ['source', 'files scanned', 'files unscanned', 'addresses found', 'addresses missing', 'status'],
+      covered.map((s) => {
+        const c = s.coverage!;
+        const unscanned = c.files_unscanned.length === 0
+          ? '0'
+          : c.files_unscanned.map((u) => `${u.ext}: ${u.count}`).join(', ');
+        const status = c.addresses_missing === 0 ? 'ok' : c.acknowledged ? 'acknowledged' : 'missing';
+        return [s.source, c.files_scanned, unscanned, c.addresses_found, c.addresses_missing, status];
+      }),
+    ), '');
+  }
+
   // Overlap matrix: diagonal = addresses staged for that source, off-diagonal from the database.
   const names = r.priority_order.length > 0 ? r.priority_order : r.stage.map((s) => s.source);
   if (r.merge && names.length > 0) {

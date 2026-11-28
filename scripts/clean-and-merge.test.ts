@@ -250,3 +250,37 @@ test('clean-and-merge --json: values are sanitized before serializing, so a sour
     assert.deepEqual(unmaskedAddresses(r.stdout), []);
   }
 });
+
+test('D38 clean-and-merge: coverage summary line, warning on missing subdirectory address, silenced by coverage_ack, no leaks', async () => {
+  const { ws, layout, root } = setup();
+  const pages = path.join(layout.resources, 'form-eta', 'pages');
+  const scaleAsset = `${'icon'}@${'2x'}.png`;
+  fs.writeFileSync(path.join(pages, 'Private Person Name.md'), `Extra: only-in-page@example.org\nImage: ${scaleAsset}\n`);
+  fs.writeFileSync(path.join(pages, 'attachment.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+  const r1 = await cleanAndMerge({ workspace: ws, repoRoot: root, sources: ['form-eta'], dryRun: true });
+  const cov = r1.report.stage[0]?.coverage;
+  assert.deepEqual(cov, {
+    files_scanned: 4,
+    files_unscanned: [{ ext: '.png', count: 1 }],
+    addresses_found: 6,
+    addresses_missing: 1,
+    acknowledged: false,
+  });
+  assert.ok(r1.report.warnings.some((w) => /form-eta: coverage: 1 address appears only in files that are not read/.test(w)));
+  const summary = renderSummary(r1);
+  assert.match(summary, /Coverage \(unread files\): 4 scanned, 1 unscanned, 6 addresses found, 1 missing/);
+  assert.doesNotMatch(summary, /Private Person Name|attachment\.png|only-in-page@example\.org/);
+  assert.deepEqual(unmaskedAddresses(summary), []);
+  const md = fs.readFileSync(r1.paths.md, 'utf8');
+  assert.ok(md.includes('## Coverage (unlisted files and subdirectories)'));
+  assert.doesNotMatch(md, /Private Person Name|attachment\.png|only-in-page@example\.org/);
+
+  // Adding coverage_ack silences the warning.
+  const metaPath = path.join(layout.resources, 'form-eta', 'meta.md');
+  fs.writeFileSync(metaPath, fs.readFileSync(metaPath, 'utf8').replace('\n---\n', '\ncoverage_ack:\n  missing: 1\n  note: "speaker address in note"\n---\n'));
+  const r2 = await cleanAndMerge({ workspace: ws, repoRoot: root, sources: ['form-eta'], dryRun: true });
+  assert.equal(r2.report.stage[0]?.coverage?.acknowledged, true);
+  assert.ok(!r2.report.warnings.some((w) => /only in files that are not read/.test(w)));
+  assert.match(renderSummary(r2), /Coverage \(unread files\): 4 scanned, 1 unscanned, 6 addresses found, 1 missing \(1 acknowledged\)/);
+});

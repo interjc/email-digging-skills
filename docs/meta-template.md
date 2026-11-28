@@ -11,15 +11,23 @@ humans. List only intended input files and keep them read-only.
 ## Source directory contents
 
 Data files must be regular files directly in the source directory. Subdirectories are
-ignored and reported; the pipeline does not read them recursively. `meta.md`,
-`meta.draft.md`, `NOTES.txt` and other `.md` files are never data.
+not parsed as tables; `meta.md`, `meta.draft.md`, `NOTES.txt` and other `.md` files are
+never data.
 
-Review the draft from `add-source` before using it. It keeps the first suspected duplicate
-by filename in `files:` and comments out the others with `# suspected duplicate of <file>`.
-The summary asks you to confirm. Suspected duplicates have the same headers and rows even
-if the column or row order differs; see [how files are compared](cleaning-rules.md#source-directory-contents).
-The metadata loader warns about unlisted data files. Staging reads only the files listed
-in `meta.md`.
+Review the draft from `add-source` before using it. Under D38 it lists suspected
+duplicate files by default so every file that may hold data is read and merged by address,
+marking exact copies with `# same headers and rows as <file>; read anyway, merged by address (D38)`.
+When one file has a subset of another file's columns and the same rows on the shared
+columns, the draft lists the narrower file first with
+`# same rows as <file> with fewer columns; listed first so <file> stays the representative`,
+because later files win the recency tiebreak (D36). See
+[how files are compared](cleaning-rules.md#source-directory-contents).
+
+The metadata loader warns about unlisted data files, and staging reads only the files
+listed in `meta.md`. Both `add-source` and staging also run a counts-only coverage check
+over unlisted files and subdirectories (never printing subdirectory file names or
+addresses). If any address appears only in unread files, move or re-export that data as a
+listed file directly in the source directory, or silence the warning with `coverage_ack`.
 
 ## Full template
 
@@ -72,6 +80,7 @@ exported_at: null
 | `consent_basis` | Collection basis: `opt_in`, `transactional` or `unknown`. See [source-level consent](consent-policy.md#source-level-basis-and-configuration). | Use explicit `unknown` when you cannot establish the basis. |
 | `exported_at` | Source export date, `YYYY-MM-DD`, used in the merge priority for unlisted sources. | Use explicit `null` if unknown. |
 | `tags` | Optional list of tag rules (D37): `{ tag, field, <test> }`. See [tags](cleaning-rules.md#tags). | No tags from this source. |
+| `coverage_ack` | Optional `{ missing: <n>, note: <text> }` (D38). Silences the unread-file coverage warning while `addresses_missing <= missing`. | Unacknowledged; any missing address warns. |
 | `dir` | Absolute source directory filled by the loader. | Do not write it in frontmatter. |
 
 Omitted `label` and `exported_at` become null; omitted `consent_basis` becomes `unknown`. Unknown

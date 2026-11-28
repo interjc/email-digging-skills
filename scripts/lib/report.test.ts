@@ -151,3 +151,28 @@ test('report files stay inside the workspace: symlinked targets are replaced, an
   // a run id that is not a plain file name never escapes the directory
   assert.throws(() => writeReport({ ...structuredClone(report), run_id: '../x' } as never, reports, ws), /invalid file name/);
 });
+
+test('D38 report: renders Coverage section with counts and unscanned extensions, never file names or addresses', () => {
+  const report = {
+    run_id: 'r10', generated_at: 'now', status: 'dry-run', dry_run: true, merged_at: null,
+    stage: [
+      {
+        source: 'form-eta', files: [], staged_rows: 5, rejected_rows: 0, unique_emails: 5, dir: '/x',
+        coverage: { files_scanned: 3, files_unscanned: [{ ext: '.png', count: 2 }], addresses_found: 6, addresses_missing: 1, acknowledged: false },
+      },
+      {
+        source: 'shop-ack', files: [], staged_rows: 2, rejected_rows: 0, unique_emails: 2, dir: '/y',
+        coverage: { files_scanned: 1, files_unscanned: [], addresses_found: 3, addresses_missing: 1, acknowledged: true },
+      },
+    ],
+    merge: null, priority_order: [], sources_without_meta: [],
+    staged_totals: { unique_emails: 7, cross_source_dups: 0, rejected_rows: 0 },
+    samples: { invalid: [], typo: [], low_confidence_mappings: [], auto_encodings: [] },
+    warnings: [], errors: [],
+  } as const;
+  const md = renderMarkdown(structuredClone(report) as never);
+  assert.ok(md.includes('## Coverage (unlisted files and subdirectories)'));
+  assert.ok(md.includes('| form-eta | 3 | .png: 2 | 6 | 1 | missing |'));
+  assert.ok(md.includes('| shop-ack | 1 | 0 | 3 | 1 | acknowledged |'));
+  assert.deepEqual(unmaskedAddresses(md), []);
+});

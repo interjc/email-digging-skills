@@ -5,18 +5,35 @@ Record human decisions in `workspace/overrides/`, not in an input file or the da
 
 ## Source directory contents
 
-Only regular files directly under `resources/<source>/` are candidates. Report and ignore
-subdirectories. `meta.md`, `meta.draft.md`, `NOTES.txt` and all `.md` files are never data.
+Only regular files directly under `resources/<source>/` are data candidates. Subdirectories
+are not parsed as tables; `meta.md`, `meta.draft.md`, `NOTES.txt` and all `.md` files are
+never data.
 
-`add-source` flags suspected duplicate files with the same header set and the same multiset
-of rows. It ignores column order by aligning columns before hashing rows for comparison.
-Row order does not matter; repeated rows still count. Files with the same headers but
-different rows are not duplicates.
+`add-source` detects both exact duplicates (same header set and same multiset of rows,
+ignoring column and row order) and column-subset twins (a file whose columns are a strict
+subset of another file's and whose rows, projected onto the shared columns, form the same
+multiset). Files with the same headers but different rows are not duplicates.
 
-In each suspected-duplicate group, list the first file by name in the draft. Comment out
-the other entries with `# suspected duplicate of <file>` and ask a human to confirm.
+Under D38, `add-source` lists suspected duplicates by default so every file that may hold
+data is read and merged by address:
+
+- Exact duplicates are marked with
+  `# same headers and rows as <file>; read anyway, merged by address (D38)`.
+- Because file order is the recency tiebreak (later = newer, D36), a column-subset twin
+  is placed **before** the fuller file with more columns and marked with
+  `# same rows as <file> with fewer columns; listed first so <file> stays the representative`.
+
 The metadata loader warns about unlisted data files, and staging reads only the files
-listed in `meta.md`. See [the metadata template](meta-template.md#source-directory-contents).
+listed in `meta.md`. Both `add-source` and staging run a coverage check over unlisted
+files and subdirectories (text encodings, XLSX and SQLite; unreadable images and unknown
+binaries are counted by extension, with a 20 MB per-file cap and 20,000-file cap). Matches
+whose trailing segment is a file extension (such as scale-suffix image names) are ignored.
+Found addresses are compared against the source's staged addresses, rejected values
+(normalized when possible) and `overrides/exclude.yaml`. Output prints counts only —
+subdirectory file names and addresses are never printed. When unread files contain
+addresses missing from the read files, the pipeline warns to move or re-export that data
+as a listed file, unless `coverage_ack: { missing: <n>, note: <text> }` in `meta.md`
+covers the count. See [the metadata template](meta-template.md#source-directory-contents).
 
 ## Encodings
 

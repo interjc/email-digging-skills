@@ -14,6 +14,7 @@ import { probeFile, readRows } from './read/index.ts';
 import { SOURCE_NAME_RE } from './meta.ts';
 import { sanitizeText } from './sanitize.ts';
 import { printableHeaders } from './read/headers.ts';
+import { addKnownRawValue, checkSourceCoverage, coverageMissingWarning } from './coverage.ts';
 
 export interface StageOptions {
   /** `output/staging`; the source gets `<stagingDir>/<source>/`, removed and recreated. */
@@ -209,6 +210,7 @@ async function stageSourceInner(meta: SourceMeta, opts: StageOptions): Promise<S
   const consent = makeConsentMatcher(meta.consent_values);
   const fileStats: FileStats[] = [];
   const unique = new Set<string>();
+  const known = new Set<string>();
 
   try {
     // Created inside the try so a failure opening the second file still removes the temp directory.
@@ -258,13 +260,18 @@ async function stageSourceInner(meta: SourceMeta, opts: StageOptions): Promise<S
           if (c.email === null || c.status === null || c.domain === null) {
             const reason = c.rejectReason ?? 'invalid_syntax';
             if (reason === 'empty') stats.empty++;
-            else stats.invalid++;
+            else {
+              stats.invalid++;
+              addKnownRawValue(c.raw, known);
+            }
             const rejected: RejectedRow = { source: meta.source, file: mf.name, row_number, raw_value: reason === 'empty' ? null : c.raw, reason };
             rejectW.write(rejected);
             return;
           }
           const excluded = (email: string) => idx.excludeEmails.has(email) || idx.excludePatterns.some((re) => re.test(email));
           const fin = applyTypo(c, idx);
+          known.add(c.email);
+          known.add(fin.email);
           // D22: an exclusion matches the address before or after an accepted typo correction.
           if (excluded(c.email) || excluded(fin.email)) {
             const rejected: RejectedRow = { source: meta.source, file: mf.name, row_number, raw_value: c.raw, reason: 'excluded_by_override' };
@@ -303,6 +310,20 @@ async function stageSourceInner(meta: SourceMeta, opts: StageOptions): Promise<S
       unique_emails: unique.size,
       dir: finalDir,
     };
+    const coverage = checkSourceCoverage({
+      dir: meta.dir,
+      listedFiles: meta.files.map((f) => f.name),
+      knownEmails: known,
+      excludeOverrides: opts.overrides.exclude,
+      coverageAck: meta.coverage_ack,
+      onWarning: opts.onWarning,
+    });
+    if (coverage !== undefined) {
+      result.coverage = coverage;
+      if (coverage.addresses_missing > 0 && !coverage.acknowledged) {
+        opts.onWarning?.(`coverage: ${coverageMissingWarning(coverage.addresses_missing)}`);
+      }
+    }
     fs.writeFileSync(path.join(dir, 'stats.json'), JSON.stringify(result, null, 2) + '\n');
     fs.rmSync(decodedDir, { recursive: true, force: true });
     fs.rmSync(rowsW.file, { force: true });
