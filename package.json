@@ -17,7 +17,7 @@
     "export-list": "node scripts/export-list.ts"
   },
   "dependencies": {
-    "@duckdb/node-api": "2.0.1-r.1",
+    "@duckdb/node-api": "2.0.1-r.2",
     "yaml": "2.9.1"
   },
   "devDependencies": {
